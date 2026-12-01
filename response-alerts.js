@@ -1,12 +1,14 @@
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
+import { renderResponseAlert } from './response-alert-email.js';
 
 const maxAttempts = 5;
+const brandedFormat = 'branded-html-v1';
 
 export function createResponseAlerts(pool, appOrigin, environment = process.env) {
   const from = environment.NEANDER_EMAIL_FROM?.trim();
   const configurationSet = environment.AWS_SES_CONFIGURATION_SET?.trim();
   const available = Boolean(from && configurationSet && environment.AWS_REGION);
-  const binding = available ? { from, configuration_set: configurationSet } : null;
+  const binding = available ? { from, configuration_set: configurationSet, format: brandedFormat } : null;
   // SES SendEmail has no idempotency key. Only retry a definite throttle.
   const ses = available ? new SESv2Client({ maxAttempts: 1 }) : null;
   let running = false;
@@ -23,10 +25,8 @@ export function createResponseAlerts(pool, appOrigin, environment = process.env)
         FromEmailAddress: from,
         ConfigurationSetName: configurationSet,
         Destination: { ToAddresses: [message.recipient] },
-        Content: { Simple: {
-          Subject: { Data: 'New Leadform response' },
-          Body: { Text: { Data: `A form received a new response. Sign in to view it:\n\n${appOrigin}/responses/${encodeURIComponent(message.form_id)}` } },
-        } },
+        // Unversioned jobs may already have attempted the original text-only payload.
+        Content: { Simple: renderResponseAlert(appOrigin, message.form_id, message.format === brandedFormat) },
       }), { abortSignal: AbortSignal.timeout(5000) });
       return reply.MessageId ? { state: 'accepted', id: reply.MessageId } : { state: 'unconfirmed' };
     } catch (error) {

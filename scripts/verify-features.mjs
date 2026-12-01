@@ -332,7 +332,15 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.deepEqual(first.Destination.ToAddresses, [alertRecipient]);
     assert.equal(first.FromEmailAddress, provider.config.NEANDER_EMAIL_FROM);
     assert.equal(first.ConfigurationSetName, provider.config.AWS_SES_CONFIGURATION_SET);
-    assert.ok(first.Content.Simple.Body.Text.Data.includes(origin + '/responses/' + form.id));
+    const action = origin + '/responses/' + form.id;
+    const { Subject, Body } = first.Content.Simple;
+    assert.equal(Subject.Data, 'New Leadform response');
+    assert.ok(Body.Text.Data.includes(action));
+    assert.ok(Body.Html.Data.includes('href="' + action + '"'));
+    for (const copy of ['A form received a new response. Sign in to view it:', 'You received this email because alerts are enabled for this form.']) {
+      assert.ok(Body.Text.Data.includes(copy));
+      assert.ok(Body.Html.Data.includes(copy));
+    }
     assert.ok(!JSON.stringify(first).includes('Fictional private answer'));
     assert.ok(!JSON.stringify(first).includes('casey.alert@example.invalid'));
     const persisted = await db.query('SELECT id FROM responses WHERE form_id=$1', [form.id]);
@@ -375,8 +383,9 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     const pendingState = async () =>
       (await db.query('SELECT state,attempts FROM response_alerts WHERE response_id=$1', [pendingId])).rows[0];
     await expect.poll(pendingState).toEqual({ state:'queued', attempts:1 });
+    const newRecipient = 'new-owner@copper-finch.example.invalid';
     assert.equal((await ownerRequest('put', '/api/workspace', { data: {
-      name:'Copper Finch studio', alertRecipient:'new-owner@copper-finch.example.invalid',
+      name:'Copper Finch studio', alertRecipient:newRecipient,
     } })).status(), 200);
     await expect.poll(async () => (await get()).enabled).toBe(false);
     assert.deepEqual(await pendingState(), { state:'failed', attempts:1 });
@@ -389,6 +398,38 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     await signedOut.goto(`${origin}/responses/${form.id}`);
     await expect(signedOut.getByRole('heading', { name:'Welcome back' })).toBeVisible();
     await signedOut.close();
+
+    // Represent work persisted by the native SES worker before it versioned the format.
+    const priorRetry = randomUUID();
+    const priorInterrupted = randomUUID();
+    provider.responses.push({ status:200, body:{ MessageId:'prior-native-retry' } });
+    await db.query(`
+      WITH added AS (
+        INSERT INTO responses (id,form_id,answers,submitted_at)
+        VALUES ($1,$3,'{}',now()::text), ($2,$3,'{}',now()::text)
+        RETURNING id
+      )
+      INSERT INTO response_alerts (response_id,payload,state,attempts)
+      SELECT added.id, jsonb_build_object(
+        'recipient',w.alert_recipient, 'recipient_revision',w.recipient_revision,
+        'form_id',$3::text, 'from',$4::text, 'configuration_set',$5::text
+      ), CASE WHEN added.id=$1 THEN 'queued' ELSE 'sending' END, 1
+      FROM added CROSS JOIN leadform_workspace w WHERE w.id=1
+    `, [priorRetry, priorInterrupted, form.id, provider.config.NEANDER_EMAIL_FROM, provider.config.AWS_SES_CONFIGURATION_SET]);
+    await restart();
+    await expect.poll(() => provider.requests.length).toBe(6);
+    const prior = provider.requests[5];
+    assert.deepEqual(prior, {
+      FromEmailAddress: first.FromEmailAddress,
+      ConfigurationSetName: first.ConfigurationSetName,
+      Destination: { ToAddresses: [newRecipient] },
+      Content: { Simple: { Subject, Body: { Text: { Data: 'A form received a new response. Sign in to view it:\n\n' + action } } } },
+    });
+    const deliveryState = async id =>
+      (await db.query('SELECT state,attempts FROM response_alerts WHERE response_id=$1', [id])).rows[0];
+    await expect.poll(() => deliveryState(priorRetry)).toEqual({ state:'accepted', attempts:2 });
+    await expect.poll(() => deliveryState(priorInterrupted)).toEqual({ state:'unconfirmed', attempts:1 });
+    assert.equal(provider.requests.length, 6);
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
     for (const id of [form.id, other.id]) await ownerRequest('delete', `/api/forms/${id}`);
