@@ -55,8 +55,17 @@ In Workspace settings the owner saves an authorized recipient address. This
 sends no email and does not opt in a form. Enable alerts for individual forms
 from Results. Changing or clearing the address disables existing opt-ins and
 closes unsent jobs for the prior recipient. A send already in flight may complete
-at the original address. On upgrade, accepted legacy alert history is preserved
-and old outstanding jobs are closed without rerouting.
+at the original address.
+
+During an upgrade, Leadform can resume opted-in forms at their original address
+when the prior authorized `LEADFORM_ALERT_TO` is present in the trusted runtime
+environment. It adopts that address once and only associates it with unchanged
+workspace settings. This value is recipient data from the former configuration.
+The runtime sends exclusively through the native SES binding. If the previous
+authorized address cannot be recovered, Leadform preserves the opt-in as pending
+and the owner confirms the current workspace mailbox before each affected form
+resumes. Previous delivery receipts do not authorize a recipient. Accepted
+legacy history is preserved and outstanding legacy jobs are closed.
 
 Each accepted submission queues a private Results link with no answer data.
 The server resumes queued work while the process is active. Definite throttles

@@ -20,7 +20,7 @@ const image = process.env.NEANDER_TEMPLATE_IMAGE;
 const databaseUrl = process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL;
 const localNode = process.env.LEADFORM_VERIFY_LOCAL_NODE === '1';
 const localEnvironment = Object.fromEntries(Object.entries(process.env)
-  .filter(([key]) => !key.startsWith('AWS_') && key !== 'NEANDER_EMAIL_FROM'));
+  .filter(([key]) => !key.startsWith('AWS_') && !['NEANDER_EMAIL_FROM', 'LEADFORM_ALERT_TO'].includes(key)));
 assert.ok(image || localNode, 'The shared verifier must supply its built image');
 assert.ok(databaseUrl, 'An explicitly disposable test database is required');
 assert.equal(process.env.DATABASE_URL, databaseUrl);
@@ -90,15 +90,18 @@ async function restart() {
 const stem = 'leadform_' + randomUUID().replaceAll('-', '').slice(0, 12);
 const freshSchema = stem + '_fresh';
 const legacySchema = stem + '_legacy';
-const schemas = [freshSchema, legacySchema];
+const missingRecipientSchema = stem + '_legacy_missing_recipient';
+const schemas = [freshSchema, legacySchema, missingRecipientSchema];
+const providerHostname = !localNode && process.platform === 'darwin' ? 'host.docker.internal' : '127.0.0.1';
 function schemaUrl(url, schema) {
   const scoped = new URL(url);
   scoped.searchParams.set('options', '-c search_path=' + schema);
   return scoped.href;
 }
 
-async function verifyLegacyUpgrade() {
-  const legacyDb = new Client({ connectionString: schemaUrl(databaseUrl, legacySchema) });
+async function verifyLegacyUpgrade(schema, authorizedRecipient) {
+  const legacyDb = new Client({ connectionString: schemaUrl(databaseUrl, schema) });
+  const provider = await startControlledAlertProvider();
   await legacyDb.connect();
   try {
     for (const filename of ['001-initial.sql', '002-form-publication.sql', '003-response-alerts.sql']) {
@@ -106,7 +109,8 @@ async function verifyLegacyUpgrade() {
     }
     await legacyDb.query(`
       INSERT INTO forms (id,title,created_at,updated_at,published_snapshot,alerts_enabled)
-      VALUES ('legacy-form','Legacy enquiries','2026-11-15','2026-11-16','{"version":1,"title":"Legacy enquiries","questions":[]}',true);
+      VALUES ('legacy-form','Legacy enquiries','2026-11-15','2026-11-16',
+        '{"version":1,"title":"Legacy enquiries","questions":[{"id":"notes","title":"Notes","type":"short","required":true}]}',true);
       INSERT INTO responses (id,form_id,answers,submitted_at) VALUES
         ('old-accepted','legacy-form','{"notes":"Existing notes"}','2026-11-16'),
         ('old-queued','legacy-form','{}','2026-11-17'),
@@ -118,19 +122,47 @@ async function verifyLegacyUpgrade() {
     `);
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
-    await startRuntime({ DATABASE_URL: schemaUrl(runtimeDatabase, legacySchema) });
+    await startRuntime({
+      ...provider.config,
+      DATABASE_URL: schemaUrl(runtimeDatabase, schema),
+      ...(authorizedRecipient ? { LEADFORM_ALERT_TO: authorizedRecipient } : {}),
+    }, provider.sdkEnvironment(providerHostname));
     assert.deepEqual((await legacyDb.query('SELECT id,title,published_snapshot FROM forms')).rows, before.rows);
     assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
-    assert.equal((await legacyDb.query('SELECT alerts_enabled FROM forms')).rows[0].alerts_enabled, false);
+    const optIn = () => legacyDb.query('SELECT alerts_enabled,alerts_recipient_revision FROM forms');
+    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
+    assert.deepEqual((await legacyDb.query('SELECT alert_recipient FROM leadform_workspace')).rows,
+      authorizedRecipient ? [{ alert_recipient:authorizedRecipient }] : []);
     assert.deepEqual((await legacyDb.query('SELECT state,provider_id FROM response_alerts ORDER BY response_id')).rows, [
       { state:'accepted',provider_id:'prior-receipt' }, { state:'failed',provider_id:null }, { state:'unconfirmed',provider_id:null },
     ]);
     await restart();
     assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
-    await stopRuntime();
-    console.log('Legacy schema upgrade preserved the form, publication and responses, retained accepted alerts and closed outstanding legacy delivery.');
+    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
+    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
+    const response = await fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
+      method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({
+        version:1, submissionId:randomUUID(), answers:{ notes:'Fictional submission after upgrade' },
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 4);
+    if (authorizedRecipient) {
+      await expect.poll(() => provider.requests.length).toBe(1);
+      assert.deepEqual(provider.requests[0].Destination.ToAddresses, [authorizedRecipient]);
+      assert.ok(provider.requests[0].Content.Simple.Body.Text.Data.includes('/responses/legacy-form'));
+      await expect.poll(async () =>
+        (await legacyDb.query("SELECT state FROM response_alerts WHERE provider_id='legacy-native-accepted'")).rows[0]?.state).toBe('accepted');
+      console.log('Legacy opted-in form kept its setting after restart and sent the first native alert to the same authorized fictional recipient.');
+    } else {
+      assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM response_alerts')).rows[0].count, 3);
+      assert.equal(provider.requests.length, 0);
+      console.log('Legacy opted-in form retained its pending setting without sending when recipient authorization was unavailable. A historical receipt did not authorize delivery.');
+    }
   } finally {
+    await stopRuntime().catch(() => {});
     await legacyDb.end();
+    await provider.close();
   }
 }
 
@@ -142,7 +174,8 @@ try {
   await startRuntime({ DATABASE_URL: schemaUrl(runtimeDatabase, freshSchema) });
   await verifyFirstUse({ browser, origin:origin.origin, ownerPassword:environment.OWNER_PASSWORD, restart });
   await stopRuntime();
-  await verifyLegacyUpgrade();
+  await verifyLegacyUpgrade(legacySchema, 'old@example.invalid');
+  await verifyLegacyUpgrade(missingRecipientSchema);
   await startRuntime();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM forms')).rows[0].count, 3);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 5);
@@ -375,8 +408,7 @@ try {
   for (const row of deletedResponses) await db.query('INSERT INTO responses (id,form_id,answers,submitted_at) VALUES ($1,$2,$3,$4)', [row.id, row.form_id, row.answers, row.submitted_at]);
   await stopRuntime();
   controlledProvider = await startControlledAlertProvider();
-  const hostname = !localNode && process.platform === 'darwin' ? 'host.docker.internal' : '127.0.0.1';
-  await startRuntime(controlledProvider.config, controlledProvider.sdkEnvironment(hostname));
+  await startRuntime(controlledProvider.config, controlledProvider.sdkEnvironment(providerHostname));
   const previousWorkspace = (await db.query('SELECT * FROM leadform_workspace WHERE id=1')).rows[0];
   try {
     await verifyResponseAlerts({

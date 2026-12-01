@@ -30,7 +30,9 @@ const db = {
   async all(sql, values = []) { return (await pgPool.query(postgresSql(sql), values)).rows; },
   async run(sql, values = []) { return { changes: (await pgPool.query(postgresSql(sql), values)).rowCount }; }
 };
+const validRecipient = address => validEmail(address) && !/[\u0000-\u0020\u007f<>,;"]/.test(address);
 await initializeSchema(pgPool);
+await adoptLegacyAlertRecipient(process.env.LEADFORM_ALERT_TO?.trim());
 const alerts = createResponseAlerts(pgPool, appOrigin);
 const sessionSecret = process.env.SESSION_SECRET;
 const sessionStore = new (connectPgSimple(session))({ pool: pgPool, tableName: 'leadform_sessions', createTableIfMissing: false });
@@ -108,6 +110,25 @@ async function updateWorkspaceSettings(work) {
   }
 }
 
+async function adoptLegacyAlertRecipient(recipient) {
+  // The legacy runtime value was the authorization for opted-in forms. An
+  // address in an old delivery receipt only describes a past send.
+  if (!validRecipient(recipient)) return;
+  await updateWorkspaceSettings(async client => {
+    const pending = await client.query('SELECT 1 FROM forms WHERE alerts_enabled AND alerts_recipient_revision IS NULL LIMIT 1');
+    if (!pending.rowCount) return;
+    await client.query(`
+      INSERT INTO leadform_workspace (id,name,alert_recipient) VALUES (1,'Workspace',$1)
+      ON CONFLICT (id) DO NOTHING
+    `, [recipient]);
+    await client.query(`
+      UPDATE forms SET alerts_recipient_revision=w.recipient_revision
+      FROM leadform_workspace w
+      WHERE w.id=1 AND w.alert_recipient=$1 AND forms.alerts_enabled AND forms.alerts_recipient_revision IS NULL
+    `, [recipient]);
+  });
+}
+
 const workspaceView = workspace => ({
   name: workspace?.name ?? null,
   alertRecipient: workspace?.alert_recipient ?? '',
@@ -123,7 +144,7 @@ app.put('/api/workspace', ownerOnly, asyncRoute(async (req, res) => {
     return res.status(400).json({ error: 'Enter a workspace name between 1 and 80 characters.', field: 'name' });
   }
   if ((req.body?.alertRecipient !== undefined && typeof req.body.alertRecipient !== 'string')
-      || (recipient && (!validEmail(recipient) || /[\u0000-\u0020\u007f<>,;"]/.test(recipient)))) {
+      || (recipient && !validRecipient(recipient))) {
     return res.status(400).json({ error: 'Enter one valid email address or leave it blank.', field: 'alertRecipient' });
   }
   const workspace = await updateWorkspaceSettings(async client => {
@@ -139,7 +160,10 @@ app.put('/api/workspace', ownerOnly, asyncRoute(async (req, res) => {
       RETURNING name,alert_recipient
     `, [name, nextRecipient, changed ? 1 : 0]);
     if (changed) {
-      await client.query('UPDATE forms SET alerts_enabled=false,alerts_recipient_revision=NULL WHERE alerts_enabled');
+      await client.query(`
+        UPDATE forms SET alerts_enabled=false,alerts_recipient_revision=NULL
+        WHERE alerts_enabled AND alerts_recipient_revision IS NOT NULL
+      `);
       await client.query("UPDATE response_alerts SET state='failed' WHERE state='queued'");
     }
     return saved;
@@ -313,7 +337,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
 
 async function alertSettings(id) {
   const form = await db.get(`
-    SELECT f.alerts_enabled, w.alert_recipient
+    SELECT f.alerts_enabled, f.alerts_recipient_revision, w.alert_recipient
     FROM forms f LEFT JOIN leadform_workspace w ON w.id=1 WHERE f.id=?
   `, [id]);
   if (!form) return null;
@@ -324,7 +348,11 @@ async function alertSettings(id) {
            count(*) FILTER (WHERE a.state='unconfirmed')::int AS unconfirmed
     FROM response_alerts a JOIN responses r ON r.id=a.response_id WHERE r.form_id=?
   `, [id]);
-  return { enabled: form.alerts_enabled, configured: Boolean(alerts.available && form.alert_recipient), ...status };
+  const pendingRecipient = form.alerts_enabled && form.alerts_recipient_revision === null;
+  return {
+    enabled: form.alerts_enabled, configured: Boolean(alerts.available && form.alert_recipient),
+    ...(pendingRecipient ? { pendingRecipient } : {}), ...status,
+  };
 }
 
 app.get('/api/forms/:id/alerts', ownerOnly, asyncRoute(async (req, res) => {

@@ -23,6 +23,9 @@ credential recovery, named workspace setup, a private first draft, a public
 submission by a separate 375 CSS pixel keyboard-only respondent, and Results/CSV
 after restart. A second disposable schema verifies an upgrade from the prior
 schema and preserves the old form, publication, responses and delivery receipts.
+The migration regression verifies a pre-enabled form keeps sending to the same
+trusted prior address after upgrade and restart. It also verifies that a
+historical receipt alone leaves the legacy preference pending and sends nothing.
 
 Owner login, seeded editor, private draft reload, first and later publication, responses collected during draft edits, stale publication and submission checks, edits during an in-flight save, keyboard focus after adding or moving a question, public branching and validation at 375 CSS pixels, one response from repeated submission activation, responses/CSV, seed retries and database/session persistence after restart.
 

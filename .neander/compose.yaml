@@ -46,6 +46,11 @@ x-neander:
       source: generated
       provider: null
       generator: opaque-random
+    - service: app
+      name: LEADFORM_ALERT_TO
+      required: false
+      source: user
+      provider: null
   probes:
     - path: /
       success_status_range: 2xx

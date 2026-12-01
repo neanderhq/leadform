@@ -828,12 +828,18 @@ function mountResponseAlerts(endpoint, initial) {
   let timer;
 
   function render() {
-    toggle.checked = status.enabled;
-    toggle.disabled = pending || (!status.configured && !status.enabled);
+    toggle.checked = status.enabled && !status.pendingRecipient;
+    toggle.disabled = pending || (!status.configured && !toggle.checked);
     refresh.disabled = pending;
-    configuration.textContent = status.configured
-      ? 'The workspace’s configured mailbox receives a private Results link.'
-      : 'Email delivery is not configured for this workspace.';
+    if (status.pendingRecipient) {
+      configuration.textContent = status.configured
+        ? 'The previous alert preference is saved. Enable alerts to confirm the current workspace mailbox for this form.'
+        : 'The previous alert preference is saved. Delivery needs the authorized workspace mailbox.';
+    } else {
+      configuration.textContent = status.configured
+        ? 'The workspace’s configured mailbox receives a private Results link.'
+        : 'Email delivery is not configured for this workspace.';
+    }
     settings.hidden = status.configured;
     const labels = [`${status.queued} queued`, `${status.accepted} accepted by provider`];
     if (status.failed) labels.unshift(`${status.failed} failed`);
