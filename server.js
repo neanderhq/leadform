@@ -63,7 +63,7 @@ const ownerOnly = (req, res, next) => {
 const loginLimit = rateLimit({ windowMs: 15 * 60_000, limit: 10, skipSuccessfulRequests: true, standardHeaders: 'draft-8', legacyHeaders: false });
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const now = () => new Date().toISOString();
-const parseForm = ({ published_snapshot, ...row }) => ({
+const parseForm = ({ published_snapshot, alerts_recipient_revision: _recipientRevision, ...row }) => ({
   ...row,
   ...(row.response_count === undefined ? {} : { response_count: Number(row.response_count) }),
   questions: JSON.parse(row.questions),
@@ -91,6 +91,62 @@ app.get('/api/session', (req, res) => {
   req.session.csrfToken ||= crypto.randomBytes(32).toString('hex');
   res.json({ owner: Boolean(req.session.owner), showDefaults: false, csrfToken: req.session.csrfToken });
 });
+
+async function updateWorkspaceSettings(work) {
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('leadform-workspace-settings'))");
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const workspaceView = workspace => ({
+  name: workspace?.name ?? null,
+  alertRecipient: workspace?.alert_recipient ?? '',
+  emailAvailable: alerts.available,
+});
+app.get('/api/workspace', ownerOnly, asyncRoute(async (_req, res) => {
+  res.json(workspaceView(await db.get('SELECT name,alert_recipient FROM leadform_workspace WHERE id=1')));
+}));
+app.put('/api/workspace', ownerOnly, asyncRoute(async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const recipient = typeof req.body?.alertRecipient === 'string' ? req.body.alertRecipient.trim() : '';
+  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
+    return res.status(400).json({ error: 'Enter a workspace name between 1 and 80 characters.', field: 'name' });
+  }
+  if ((req.body?.alertRecipient !== undefined && typeof req.body.alertRecipient !== 'string')
+      || (recipient && (!validEmail(recipient) || /[\u0000-\u0020\u007f<>,;"]/.test(recipient)))) {
+    return res.status(400).json({ error: 'Enter one valid email address or leave it blank.', field: 'alertRecipient' });
+  }
+  const workspace = await updateWorkspaceSettings(async client => {
+    const { rows: [previous] } = await client.query('SELECT * FROM leadform_workspace WHERE id=1');
+    // A second initial setup can't replace a workspace created in another tab.
+    if (req.body?.initial === true && previous) return null;
+    const nextRecipient = req.body?.alertRecipient === undefined ? previous?.alert_recipient ?? null : recipient || null;
+    const changed = previous && nextRecipient !== previous.alert_recipient;
+    const { rows: [saved] } = await client.query(`
+      INSERT INTO leadform_workspace (id,name,alert_recipient) VALUES (1,$1,$2)
+      ON CONFLICT (id) DO UPDATE SET name=$1,alert_recipient=$2,
+        recipient_revision=leadform_workspace.recipient_revision+$3
+      RETURNING name,alert_recipient
+    `, [name, nextRecipient, changed ? 1 : 0]);
+    if (changed) {
+      await client.query('UPDATE forms SET alerts_enabled=false,alerts_recipient_revision=NULL WHERE alerts_enabled');
+      await client.query("UPDATE response_alerts SET state='failed' WHERE state='queued'");
+    }
+    return saved;
+  });
+  if (!workspace) return res.status(409).json({ error: 'This workspace is already set up. Return to your forms.' });
+  res.json(workspaceView(workspace));
+}));
 
 app.get('/api/forms', ownerOnly, asyncRoute(async (_req, res) => {
   const rows = await db.all(`SELECT f.*, (SELECT COUNT(*) FROM responses r WHERE r.form_id=f.id) AS response_count FROM forms f ORDER BY f.created_at DESC`);
@@ -256,7 +312,10 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
 }));
 
 async function alertSettings(id) {
-  const form = await db.get('SELECT alerts_enabled FROM forms WHERE id=?', [id]);
+  const form = await db.get(`
+    SELECT f.alerts_enabled, w.alert_recipient
+    FROM forms f LEFT JOIN leadform_workspace w ON w.id=1 WHERE f.id=?
+  `, [id]);
   if (!form) return null;
   const status = await db.get(`
     SELECT count(*) FILTER (WHERE a.state IN ('queued','sending'))::int AS queued,
@@ -265,7 +324,7 @@ async function alertSettings(id) {
            count(*) FILTER (WHERE a.state='unconfirmed')::int AS unconfirmed
     FROM response_alerts a JOIN responses r ON r.id=a.response_id WHERE r.form_id=?
   `, [id]);
-  return { enabled: form.alerts_enabled, configured: alerts.configured, ...status };
+  return { enabled: form.alerts_enabled, configured: Boolean(alerts.available && form.alert_recipient), ...status };
 }
 
 app.get('/api/forms/:id/alerts', ownerOnly, asyncRoute(async (req, res) => {
@@ -276,9 +335,15 @@ app.get('/api/forms/:id/alerts', ownerOnly, asyncRoute(async (req, res) => {
 app.put('/api/forms/:id/alerts', ownerOnly, asyncRoute(async (req, res) => {
   const enabled = req.body?.enabled;
   if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'Choose whether to enable email alerts.' });
-  if (enabled && !alerts.configured) return res.status(409).json({ error: 'Email delivery is not configured for this workspace.' });
-  const updated = await db.run('UPDATE forms SET alerts_enabled=? WHERE id=?', [enabled, req.params.id]);
-  if (!updated.changes) return res.status(404).json({ error: 'Form not found' });
+  const result = await updateWorkspaceSettings(async client => {
+    const { rows: [workspace] } = await client.query('SELECT alert_recipient,recipient_revision FROM leadform_workspace WHERE id=1');
+    if (enabled && (!alerts.available || !workspace?.alert_recipient)) return 'unconfigured';
+    const updated = await client.query('UPDATE forms SET alerts_enabled=$1,alerts_recipient_revision=$2 WHERE id=$3',
+      [enabled, enabled ? workspace.recipient_revision : null, req.params.id]);
+    return updated.rowCount ? 'updated' : 'missing';
+  });
+  if (result === 'unconfigured') return res.status(409).json({ error: 'Email delivery is not configured for this workspace.' });
+  if (result === 'missing') return res.status(404).json({ error: 'Form not found' });
   res.json(await alertSettings(req.params.id));
 }));
 
@@ -355,7 +420,6 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
     ? crypto.createHash('sha256').update(JSON.stringify([form.id, token.toLowerCase()])).digest('hex')
     : crypto.randomUUID();
   const answers = JSON.stringify(cleaned);
-  const message = alerts.payload(form.id);
   const saved = await db.get(`
     WITH saved AS (
       INSERT INTO responses (id,form_id,answers,submitted_at)
@@ -364,14 +428,17 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
       RETURNING id, form_id
     ), queued AS (
       INSERT INTO response_alerts (response_id,payload)
-      SELECT saved.id, delivery.payload
+      SELECT saved.id, delivery.binding || jsonb_build_object(
+        'recipient',w.alert_recipient,'recipient_revision',w.recipient_revision,'form_id',saved.form_id
+      )
       FROM saved JOIN forms f ON f.id=saved.form_id
-      CROSS JOIN (SELECT ?::jsonb AS payload) delivery
-      WHERE f.alerts_enabled AND delivery.payload IS NOT NULL
+      JOIN leadform_workspace w ON w.id=1 AND w.recipient_revision=f.alerts_recipient_revision
+      CROSS JOIN (SELECT ?::jsonb AS binding) delivery
+      WHERE f.alerts_enabled AND w.alert_recipient IS NOT NULL AND delivery.binding IS NOT NULL
       RETURNING response_id
     )
     SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
-  `, [responseId, answers, now(), form.id, String(form.version), message ? JSON.stringify(message) : null]);
+  `, [responseId, answers, now(), form.id, String(form.version), alerts.binding ? JSON.stringify(alerts.binding) : null]);
   if (!saved.id) {
     const replay = token && await db.get('SELECT answers FROM responses WHERE id=? AND form_id=?', [responseId, form.id]);
     if (replay) return replay.answers === answers
@@ -398,7 +465,7 @@ app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.h
 const port = Number(process.env.PORT) || 3000;
 app.listen(port, '0.0.0.0', () => {
   console.log(`Leadform listening on http://localhost:${port}`);
-  if (alerts.configured) {
+  if (alerts.available) {
     void alerts.processQueue();
     setInterval(() => void alerts.processQueue(), 2000).unref();
   }

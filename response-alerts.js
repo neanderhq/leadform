@@ -1,92 +1,77 @@
-import { validEmail } from './public/validation.js';
+import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 
-const resendEndpoint = 'https://api.resend.com/emails';
 const maxAttempts = 5;
-// Resend retains idempotency keys for 24 hours. Leave margin for clocks and requests in flight.
-const retryWindow = '23 hours';
 
-export function createResponseAlerts(pool, appOrigin, environment = process.env, fetchEmail = fetch) {
-  const key = environment.LEADFORM_RESEND_API_KEY?.trim();
-  const from = environment.LEADFORM_ALERT_FROM?.trim();
-  const to = environment.LEADFORM_ALERT_TO?.trim();
-  const plainAddress = value => validEmail(value) && !/[<>,;"]/.test(value);
-  const configured = Boolean(key?.startsWith('re_') && plainAddress(from) && plainAddress(to));
+export function createResponseAlerts(pool, appOrigin, environment = process.env) {
+  const from = environment.NEANDER_EMAIL_FROM?.trim();
+  const configurationSet = environment.AWS_SES_CONFIGURATION_SET?.trim();
+  const available = Boolean(from && configurationSet && environment.AWS_REGION);
+  const binding = available ? { from, configuration_set: configurationSet } : null;
+  // SES SendEmail has no idempotency key. Only retry a definite throttle.
+  const ses = available ? new SESv2Client({ maxAttempts: 1 }) : null;
   let running = false;
 
-  function payload(formId) {
-    if (!configured) return null;
-    return {
-      from,
-      to: [to],
-      subject: 'New Leadform response',
-      text: `A form received a new response. Sign in to view it:\n\n${appOrigin}/responses/${encodeURIComponent(formId)}`,
-    };
-  }
-
   async function attempt(job) {
-    if (job.payload.from !== from || job.payload.to[0] !== to) return { state: 'failed' };
+    const message = job.payload;
+    if (message.from !== from || message.configuration_set !== configurationSet
+        || message.recipient !== job.alert_recipient || message.recipient_revision !== job.recipient_revision) {
+      return { state: 'failed' };
+    }
 
     try {
-      const reply = await fetchEmail(resendEndpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${key}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': `leadform-response/${job.response_id}`,
-        },
-        body: JSON.stringify(job.payload),
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
-      });
-      const data = await reply.json().catch(() => null);
-      if (reply.ok && typeof data?.id === 'string' && data.id) {
-        return { state: 'accepted', id: data.id };
+      const reply = await ses.send(new SendEmailCommand({
+        FromEmailAddress: from,
+        ConfigurationSetName: configurationSet,
+        Destination: { ToAddresses: [message.recipient] },
+        Content: { Simple: {
+          Subject: { Data: 'New Leadform response' },
+          Body: { Text: { Data: `A form received a new response. Sign in to view it:\n\n${appOrigin}/responses/${encodeURIComponent(message.form_id)}` } },
+        } },
+      }), { abortSignal: AbortSignal.timeout(5000) });
+      return reply.MessageId ? { state: 'accepted', id: reply.MessageId } : { state: 'unconfirmed' };
+    } catch (error) {
+      if (error.name === 'TooManyRequestsException') {
+        return job.attempts < maxAttempts ? { state: 'queued', delay: 5 * 2 ** job.attempts } : { state: 'failed' };
       }
-      if (![408, 429].includes(reply.status) && reply.status < 500 && !reply.ok
-          && !(reply.status === 409 && data?.name === 'concurrent_idempotent_requests')) {
-        return { state: 'failed' };
-      }
-      const retryAfter = Number(reply.headers.get('retry-after'));
-      return { state: 'queued', delay: Math.max(Number.isFinite(retryAfter) ? retryAfter : 0, 2 ** job.attempts) };
-    } catch {
-      return { state: 'queued', delay: 2 ** job.attempts };
+      const status = error.$metadata?.httpStatusCode;
+      if ((status >= 400 && status < 500) || error.name === 'CredentialsProviderError') return { state: 'failed' };
+      return { state: 'unconfirmed' };
     }
   }
 
   async function processQueue() {
-    if (!configured || running) return;
+    if (!available || running) return;
     running = true;
     try {
       await pool.query(`
-        UPDATE response_alerts SET state=CASE WHEN attempts=0 THEN 'failed' ELSE 'unconfirmed' END
-        WHERE state IN ('queued','sending')
-          AND (created_at <= now() - $1::interval OR (attempts >= $2 AND available_at <= now()))
-      `, [retryWindow, maxAttempts]);
+        UPDATE response_alerts SET state=CASE WHEN state='sending' THEN 'unconfirmed' ELSE 'failed' END
+        WHERE (state='sending' AND available_at <= now())
+           OR (state='queued' AND created_at <= now() - interval '23 hours')
+      `);
 
       for (let i = 0; i < 10; i++) {
         const { rows: [job] } = await pool.query(`
-          UPDATE response_alerts
-          SET state='sending', attempts=attempts+1, available_at=now()+interval '30 seconds'
-          WHERE response_id=(
-            SELECT response_id FROM response_alerts
-            WHERE state IN ('queued','sending') AND attempts < $1 AND available_at <= now()
-              AND created_at > now() - $2::interval
-            ORDER BY available_at, response_id
-            FOR UPDATE SKIP LOCKED LIMIT 1
+          WITH claimed AS (
+            UPDATE response_alerts
+            SET state='sending', attempts=attempts+1, available_at=now()+interval '30 seconds'
+            WHERE response_id=(
+              SELECT response_id FROM response_alerts
+              WHERE state='queued' AND available_at<=now()
+              ORDER BY available_at, response_id
+              FOR UPDATE SKIP LOCKED LIMIT 1
+            )
+            RETURNING response_id, payload, attempts
           )
-          RETURNING response_id, payload, attempts
-        `, [maxAttempts, retryWindow]);
+          SELECT claimed.*, w.alert_recipient, w.recipient_revision
+          FROM claimed LEFT JOIN leadform_workspace w ON w.id=1
+        `);
         if (!job) break;
         const result = await attempt(job);
-        let state = result.state;
-        if ((state === 'queued' && job.attempts >= maxAttempts) || (state === 'failed' && job.attempts > 1)) {
-          state = 'unconfirmed';
-        }
         await pool.query(`
           UPDATE response_alerts
           SET state=$1, provider_id=$2, available_at=now()+$3::integer*interval '1 second'
           WHERE response_id=$4 AND state='sending' AND attempts=$5
-        `, [state, result.id ?? null, Math.min(86400, Math.ceil(result.delay ?? 0)), job.response_id, job.attempts]);
+        `, [result.state, result.id ?? null, result.delay ?? 0, job.response_id, job.attempts]);
       }
     } catch {
       console.error('Leadform response alert queue could not be processed.');
@@ -95,5 +80,5 @@ export function createResponseAlerts(pool, appOrigin, environment = process.env,
     }
   }
 
-  return { configured, payload, processQueue };
+  return { available, binding, processQueue };
 }

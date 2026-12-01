@@ -14,10 +14,10 @@ features:
   - Filtered CSV export
   - Optional email alerts for new responses
 included:
-  - Single-owner form builder and public respondent pages
+  - Single-owner workspace setup, form builder and public respondent pages
   - Response dashboard and CSV export
   - Inline embed setup
-  - Configurable Resend delivery for owner alerts
+  - Neander-managed email for optional owner alerts
   - PostgreSQL migrations and fictional forms and responses
 thumbnail: .neander/thumbnail.png
 screenshots:

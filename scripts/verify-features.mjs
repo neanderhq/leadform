@@ -206,10 +206,11 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
   console.log('Inline embed verified: external host, publication boundary, protected pages, 375px fit, keyboard recovery, persisted response and deletion.');
 }
 
+const alertRecipient = 'owner@copper-finch.example.invalid';
 const controlledAlertConfig = {
-  LEADFORM_RESEND_API_KEY: 're_controlled_playwright_fixture',
-  LEADFORM_ALERT_FROM: 'forms@copper-finch.example.invalid',
-  LEADFORM_ALERT_TO: 'owner@copper-finch.example.invalid',
+  AWS_REGION: 'us-east-1',
+  AWS_SES_CONFIGURATION_SET: 'leadform-fictional-fixture',
+  NEANDER_EMAIL_FROM: 'forms@copper-finch.example.invalid',
 };
 
 export async function verifyUnconfiguredAlerts({ page, ownerRequest, db, origin }) {
@@ -230,13 +231,12 @@ export async function startControlledAlertProvider() {
   const server = createServer(async (request, reply) => {
     try {
       assert.equal(request.method, 'POST');
-      assert.equal(request.url, '/emails');
-      assert.equal(request.headers.authorization, `Bearer ${controlledAlertConfig.LEADFORM_RESEND_API_KEY}`);
+      assert.equal(request.url, '/v2/email/outbound-emails');
+      assert.match(request.headers.authorization, /^AWS4-HMAC-SHA256 Credential=LEADFORMTESTACCESS\//);
       let raw = '';
       for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
-      const key = request.headers['idempotency-key'];
-      requests.push({ key, body });
+      requests.push(body);
       const response = responses.shift();
       assert.ok(response, 'The fixture only accepts explicitly planned provider requests');
       reply.writeHead(response.status, { 'content-type': 'application/json', ...(response.headers ?? {}) });
@@ -247,20 +247,17 @@ export async function startControlledAlertProvider() {
     }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const hostname = process.platform === 'darwin' ? 'host.docker.internal' : '127.0.0.1';
-  const endpoint = `http://${hostname}:${server.address().port}/emails`;
-  // Loaded by the verification container only. Production sends to the fixed Resend URL.
-  const preload = `const send = globalThis.fetch;
-globalThis.fetch = (url, init) => {
-  if (url !== 'https://api.resend.com/emails') throw new Error('Unexpected outbound fixture request');
-  return send(${JSON.stringify(endpoint)}, init);
-};
-`;
   return {
     config: controlledAlertConfig,
     requests,
     responses,
-    preload,
+    sdkEnvironment(hostname) {
+      return {
+        AWS_ENDPOINT_URL: 'http://' + hostname + ':' + server.address().port,
+        AWS_ACCESS_KEY_ID: 'LEADFORMTESTACCESS',
+        AWS_SECRET_ACCESS_KEY: 'leadform-fictional-fixture-secret',
+      };
+    },
     close: () => new Promise(resolve => server.close(resolve)),
   };
 }
@@ -270,6 +267,19 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
   await page.getByLabel('Password').fill(ownerPassword);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('heading', { name: 'Your forms' }).waitFor();
+  await page.getByRole('link', { name: 'Workspace settings' }).click();
+  const mailbox = page.getByLabel('Response alert email (optional)');
+  await page.getByLabel('Workspace name').fill('Copper Finch studio');
+  await mailbox.fill('invalid');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByRole('alert')).toContainText('Enter one valid email address');
+  await expect(mailbox).toBeFocused();
+  await mailbox.fill(alertRecipient);
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByRole('status')).toHaveText('Workspace settings saved.');
+  await page.reload();
+  await expect(mailbox).toHaveValue(alertRecipient);
+  assert.equal(provider.requests.length, 0);
   const questions = [
     { id: 'email', type: 'email', title: 'Contact email', required: true },
     { id: 'notes', type: 'short', title: 'Notes', required: false },
@@ -308,10 +318,10 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.equal(provider.requests.length, 0);
 
     provider.responses.push(
-      { status:503, headers:{'retry-after':'30'}, body:{ name:'service_unavailable' } },
-      { status:200, body:{ id:'controlled-accepted' } },
-      { status:422, body:{ name:'validation_error' } },
-      { status:503, headers:{'retry-after':'60'}, body:{ name:'service_unavailable' } },
+      { status:429, headers:{ 'x-amzn-errortype':'TooManyRequestsException' }, body:{ message:'Fixture throttle' } },
+      { status:200, body:{ MessageId:'controlled-accepted' } },
+      { status:400, headers:{ 'x-amzn-errortype':'MessageRejected' }, body:{ message:'Fixture rejected' } },
+      { status:503, body:{ message:'Fixture outcome unavailable' } },
     );
     const double = await Promise.all([post(valid), post(valid)]);
     assert.deepEqual(double.map(reply => reply.status()), [200, 200]);
@@ -319,12 +329,12 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     await expect.poll(async () => (await get()).queued).toBe(1);
     await expect.poll(() => provider.requests.length).toBe(1);
     const [first] = provider.requests;
-    assert.match(first.key, /^leadform-response\/[\da-f]{64}$/);
-    assert.deepEqual(first.body.to, [provider.config.LEADFORM_ALERT_TO]);
-    assert.equal(first.body.from, provider.config.LEADFORM_ALERT_FROM);
-    assert.ok(first.body.text.includes(`${origin}/responses/${form.id}`));
-    assert.ok(!JSON.stringify(first.body).includes('Fictional private answer'));
-    assert.ok(!JSON.stringify(first.body).includes('casey.alert@example.invalid'));
+    assert.deepEqual(first.Destination.ToAddresses, [alertRecipient]);
+    assert.equal(first.FromEmailAddress, provider.config.NEANDER_EMAIL_FROM);
+    assert.equal(first.ConfigurationSetName, provider.config.AWS_SES_CONFIGURATION_SET);
+    assert.ok(first.Content.Simple.Body.Text.Data.includes(origin + '/responses/' + form.id));
+    assert.ok(!JSON.stringify(first).includes('Fictional private answer'));
+    assert.ok(!JSON.stringify(first).includes('casey.alert@example.invalid'));
     const persisted = await db.query('SELECT id FROM responses WHERE form_id=$1', [form.id]);
     assert.equal(persisted.rowCount, 1);
     const responseId = persisted.rows[0].id;
@@ -347,24 +357,34 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
 
     assert.equal((await post({ ...valid, submissionId:randomUUID(), answers:{ email:'casey.unconfirmed@example.invalid' } })).status(), 200);
     await expect.poll(() => provider.requests.length).toBe(4);
-    await expect.poll(async () => (await db.query(`
-      SELECT a.state FROM response_alerts a JOIN responses r ON r.id=a.response_id
-      WHERE r.form_id=$1 AND r.answers::jsonb->>'email'=$2`,
-    [form.id, 'casey.unconfirmed@example.invalid'])).rows[0]?.state).toBe('queued');
-    await db.query(`
-      UPDATE response_alerts a SET created_at=now()-interval '24 hours', available_at=now()
-      FROM responses r WHERE r.id=a.response_id AND r.form_id=$1 AND r.answers::jsonb->>'email'=$2`,
-    [form.id, 'casey.unconfirmed@example.invalid']);
     await expect.poll(async () => (await get()).unconfirmed).toBe(1);
+    await restart();
     await page.reload();
     await expect(page.locator('#alert-delivery')).toContainText('1 unconfirmed');
-    await toggle.press('Space');
+    assert.equal(provider.requests.length, 4, 'An uncertain send must not replay after restart');
+
+    const beforeChange = await ownerRequest('get', '/api/workspace');
+    assert.equal((await beforeChange.json()).alertRecipient, alertRecipient);
+    provider.responses.push({ status:429, headers:{ 'x-amzn-errortype':'TooManyRequestsException' }, body:{ message:'Fixture throttle' } });
+    assert.equal((await post({ ...valid, submissionId:randomUUID(), answers:{ email:'casey.pending@example.invalid' } })).status(), 200);
+    const pending = await db.query(`
+      SELECT r.id FROM responses r
+      WHERE r.form_id=$1 AND r.answers::jsonb->>'email'='casey.pending@example.invalid'
+    `, [form.id]);
+    const pendingId = pending.rows[0].id;
+    const pendingState = async () =>
+      (await db.query('SELECT state,attempts FROM response_alerts WHERE response_id=$1', [pendingId])).rows[0];
+    await expect.poll(pendingState).toEqual({ state:'queued', attempts:1 });
+    assert.equal((await ownerRequest('put', '/api/workspace', { data: {
+      name:'Copper Finch studio', alertRecipient:'new-owner@copper-finch.example.invalid',
+    } })).status(), 200);
     await expect.poll(async () => (await get()).enabled).toBe(false);
+    assert.deepEqual(await pendingState(), { state:'failed', attempts:1 });
     assert.equal((await post({ ...valid, submissionId:randomUUID() })).status(), 200);
-    assert.equal((await db.query('SELECT count(*)::int AS count FROM responses WHERE form_id=$1', [form.id])).rows[0].count, 4);
-    assert.equal(provider.requests.length, 4);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM responses WHERE form_id=$1', [form.id])).rows[0].count, 5);
+    assert.equal(provider.requests.length, 5);
     assert.equal(provider.responses.length, 0);
-    assert.equal((await db.query('SELECT count(*)::int AS count FROM response_alerts')).rows[0].count, 3);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM response_alerts')).rows[0].count, 4);
     const signedOut = await anonymous.newPage();
     await signedOut.goto(`${origin}/responses/${form.id}`);
     await expect(signedOut.getByRole('heading', { name:'Welcome back' })).toBeVisible();

@@ -23,7 +23,7 @@ const go = url => {
   editorDirty = false;
   history.pushState({}, '', url);
   currentRoute = url;
-  route();
+  return route();
 };
 window.addEventListener('popstate', () => {
   if (editorDirty && !confirm(leaveEditorMessage)) {
@@ -53,16 +53,105 @@ async function route() {
   if (pathname.startsWith('/edit/')) return editorView(decodeURIComponent(pathname.slice(6)));
   const state=await api('/api/session');
   if (!state.owner) return loginView();
+  if (pathname === '/workspace') return workspaceView();
   return dashboardView();
 }
 async function loginView() {
-  app.innerHTML=DOMPurify.sanitize(`<main class="login-wrap"><form class="login-card" id="login-form"><div class="wordmark">Leadform</div><h1>Welcome back</h1><p>Sign in to manage your forms and responses.</p><div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required value="admin"></div><div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><div id="login-error" class="error" role="alert"></div><button class="button primary" type="submit">Sign in</button></form></main>`);
-  document.querySelector('#login-form').addEventListener('submit',async event=>{event.preventDefault();const data=Object.fromEntries(new FormData(event.currentTarget));try{await api('/api/login',{method:'POST',body:json(data)});go('/')}catch(error){document.querySelector('#login-error').textContent=error.message;}});
+  app.innerHTML=DOMPurify.sanitize(`<main class="login-wrap"><form class="login-card" id="login-form"><div class="wordmark">Leadform</div><h1>Welcome back</h1><p>Sign in to manage your forms and responses.</p><div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required value="admin"></div><div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" aria-describedby="password-help" required><p id="password-help" class="hint">First visit? Use the owner password assigned to this Neander app.</p></div><div id="login-error" class="error" role="alert"></div><button class="button primary" type="submit">Sign in</button></form></main>`);
+  const form = document.querySelector('#login-form');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      await api('/api/login', { method:'POST', body:json(Object.fromEntries(new FormData(form))) });
+      await go('/');
+    } catch (error) {
+      form.querySelector('#login-error').textContent = error.message;
+      form.elements.password.select();
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+async function workspaceView(initialState) {
+  try {
+    const initial = Boolean(initialState);
+    const state = initialState ?? await api('/api/workspace');
+    if (location.pathname !== (initial ? '/' : '/workspace')) return;
+    const body = `
+      <form id="workspace-form" class="${initial ? 'login-card' : 'panel workspace-panel'}" novalidate>
+        ${initial ? '<div class="wordmark">Leadform</div><h1>Set up your workspace</h1><p>Name the workspace where you’ll manage your forms and responses.</p>' : ''}
+        <div class="field">
+          <label for="workspace-name">Workspace name</label>
+          <input class="control" id="workspace-name" required maxlength="80" autocomplete="organization" value="${esc(state.name ?? '')}">
+        </div>
+        ${initial ? '' : `<div class="field">
+          <label for="alert-recipient">Response alert email (optional)</label>
+          <input class="control" id="alert-recipient" type="email" maxlength="254" aria-describedby="alert-recipient-help" value="${esc(state.alertRecipient)}">
+          <p class="hint" id="alert-recipient-help">${state.emailAvailable ? 'Use a mailbox you’re authorized to receive alerts in. Changing the address turns off alerts until you enable them again on each form.' : 'This app has no Neander email binding. Alerts require managed email and an alert address.'}</p>
+        </div>`}
+        <p class="error workspace-message" id="workspace-error" role="alert"></p>
+        <p class="workspace-message" id="workspace-status" role="status"></p>
+        <button class="button primary" type="submit">${initial ? 'Create workspace' : 'Save settings'}</button>
+        ${initial ? '<button class="button ghost" id="setup-sign-out" type="button">Sign out</button>' : ''}
+      </form>`;
+    app.innerHTML = DOMPurify.sanitize(initial
+      ? `<main class="login-wrap">${body}</main>`
+      : `<main class="shell">${header('<a class="button" href="/" data-nav="/">Your forms</a>')}<h1 class="page-title">Workspace settings</h1>${body}</main>`);
+    const form = document.querySelector('#workspace-form');
+    const button = form.querySelector('[type=submit]');
+    const name = form.querySelector('#workspace-name');
+    const recipient = form.querySelector('#alert-recipient');
+    const errorMessage = form.querySelector('#workspace-error');
+    const status = form.querySelector('#workspace-status');
+    if (initial) name.focus();
+    form.querySelector('#setup-sign-out')?.addEventListener('click', async () => {
+      await api('/api/logout', {method:'POST'});
+      await go('/');
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      button.disabled = true;
+      errorMessage.textContent = '';
+      status.textContent = '';
+      form.querySelectorAll('[aria-invalid]').forEach(input => input.removeAttribute('aria-invalid'));
+      try {
+        await api('/api/workspace', { method:'PUT', body:json({ name: name.value, alertRecipient: recipient?.value, initial }) });
+        if (initial) {
+          await go('/');
+          document.querySelector('#create-empty')?.focus();
+        } else {
+          status.textContent = 'Workspace settings saved.';
+          button.disabled = false;
+          button.focus();
+        }
+      } catch (error) {
+        errorMessage.textContent = error.message;
+        const input = { name, alertRecipient: recipient }[error.body?.field];
+        if (input) input.setAttribute('aria-invalid', 'true');
+        button.disabled = false;
+        (input ?? button).focus();
+        if (initial && error.status === 409) {
+          const returnLink = document.createElement('a');
+          returnLink.href = '/';
+          returnLink.textContent = 'Open your forms';
+          returnLink.className = 'button';
+          button.replaceWith(returnLink);
+          returnLink.focus();
+        }
+      }
+    });
+  } catch (error) {
+    if (error.status === 401) return loginView();
+    app.textContent = error.message;
+  }
 }
 async function dashboardView() {
   try {
-    const forms=await api('/api/forms');
-    app.innerHTML=DOMPurify.sanitize(`<main class="shell">${header('<button class="button ghost" id="logout">Sign out</button>')}<section class="dashboard-head"><div><p class="eyebrow">Workspace</p><h1 class="page-title">Your forms</h1><p class="intro muted">Create a form and gather the responses that matter.</p></div><button class="button primary" id="create">＋ Create form</button></section>${forms.length?`<section class="form-list">${forms.map(form=>`<article class="form-card"><div><h2 class="form-title">${esc(form.title)}</h2><div class="form-meta">${form.response_count} ${form.response_count===1?'response':'responses'} · ${publicationLabel(form)} · Created ${formatDate(form.created_at)}</div></div><div class="row-actions"><button class="button small" data-response="${form.id}">View responses</button><button class="button small" data-edit="${form.id}">Edit</button><button class="button small danger" data-delete="${form.id}">Delete</button></div></article>`).join('')}</section>`:`<section class="empty"><h2>No forms yet</h2><p>Create your first form to start collecting responses.</p><button class="button primary" id="create-empty">Create your first form</button></section>`}</main>`);
+    const [forms,workspace]=await Promise.all([api('/api/forms'),api('/api/workspace')]);
+    if (!forms.length && !workspace.name && location.pathname === '/') return workspaceView(workspace);
+    app.innerHTML=DOMPurify.sanitize(`<main class="shell">${header('<a class="button ghost" href="/workspace" data-nav="/workspace">Workspace settings</a><button class="button ghost" id="logout">Sign out</button>')}<section class="dashboard-head"><div><p class="eyebrow workspace-name">${esc(workspace.name ?? 'Workspace')}</p><h1 class="page-title">Your forms</h1><p class="intro muted">Create a form and gather the responses that matter.</p></div><button class="button primary" id="create">＋ Create form</button></section>${forms.length?`<section class="form-list">${forms.map(form=>`<article class="form-card"><div><h2 class="form-title">${esc(form.title)}</h2><div class="form-meta">${form.response_count} ${form.response_count===1?'response':'responses'} · ${publicationLabel(form)} · Created ${formatDate(form.created_at)}</div></div><div class="row-actions"><button class="button small" data-response="${form.id}">View responses</button><button class="button small" data-edit="${form.id}">Edit</button><button class="button small danger" data-delete="${form.id}">Delete</button></div></article>`).join('')}</section>`:`<section class="empty"><h2>No forms yet</h2><p>Create your first form to start collecting responses.</p><button class="button primary" id="create-empty">Create your first form</button></section>`}</main>`);
     document.querySelector('#logout').onclick=async()=>{await api('/api/logout',{method:'POST'});go('/')};
     const create=async()=>{try{const form=await api('/api/forms',{method:'POST',body:'{}'});go(`/edit/${form.id}`)}catch(error){showToast(error.message)}};
     document.querySelector('#create').onclick=create;document.querySelector('#create-empty')?.addEventListener('click',create);
@@ -585,6 +674,7 @@ async function responsesView(id) {
           <div>
             <h2 id="response-alerts-heading">Email alerts</h2>
             <p id="alert-configuration" class="muted"></p>
+            <a id="alert-settings-link" href="/workspace" data-nav="/workspace">Workspace settings</a>
           </div>
           <label class="alert-toggle"><input type="checkbox" id="enable-response-alerts"> Email me about new responses</label>
         </div>
@@ -729,6 +819,7 @@ function mountResponseAlerts(endpoint, initial) {
   const panel = document.querySelector('#response-alerts');
   const toggle = panel.querySelector('#enable-response-alerts');
   const configuration = panel.querySelector('#alert-configuration');
+  const settings = panel.querySelector('#alert-settings-link');
   const delivery = panel.querySelector('#alert-delivery');
   const refresh = panel.querySelector('#refresh-alert-delivery');
   const error = panel.querySelector('#alert-error');
@@ -743,6 +834,7 @@ function mountResponseAlerts(endpoint, initial) {
     configuration.textContent = status.configured
       ? 'The workspace’s configured mailbox receives a private Results link.'
       : 'Email delivery is not configured for this workspace.';
+    settings.hidden = status.configured;
     const labels = [`${status.queued} queued`, `${status.accepted} accepted by provider`];
     if (status.failed) labels.unshift(`${status.failed} failed`);
     if (status.unconfirmed) labels.unshift(`${status.unconfirmed} unconfirmed`);
