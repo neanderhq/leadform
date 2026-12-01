@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { readFile, rename } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect } from '@playwright/test';
+
+export async function verifyFirstUse({ browser, origin, ownerPassword, restart }) {
+  const captures = process.env.LEADFORM_TEST_CAPTURE_DIR;
+  const recordings = process.env.LEADFORM_TEST_VIDEO_DIR;
+  const workspace = 'Harbor Studio';
+  const title = 'Workshop enquiry';
+  const question = 'What should we prepare?';
+  const answer = 'Bring extra pencils';
+  const record = recordings ? { recordVideo: { dir: recordings } } : {};
+  const owner = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read','clipboard-write'], ...record });
+  const external = await browser.newContext({ viewport: { width: 375, height: 812 }, ...record });
+  const page = await owner.newPage();
+  const response = await external.newPage();
+  const snap = async (view, name) => {
+    if (captures) await view.screenshot({ path: join(captures, name + '.png'), animations: 'disabled' });
+    if (recordings) await delay(1200);
+  };
+  const saveWorkspace = async data => {
+    const state = await (await owner.request.get(origin + '/api/session')).json();
+    return owner.request.put(origin + '/api/workspace', { headers: { origin, 'x-csrf-token': state.csrfToken }, data });
+  };
+
+  try {
+    await page.goto(origin);
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+    await expect(page.getByText('First visit? Use the owner password assigned to this Neander app.')).toBeVisible();
+    await snap(page, 'first-use-desktop-entry');
+    assert.equal((await external.request.get(origin + '/api/workspace')).status(), 401);
+    assert.equal((await external.request.put(origin + '/api/workspace', { data: { name: 'Outside actor' } })).status(), 401);
+    const password = page.getByLabel('Password', { exact: true });
+    await password.fill('fictional-incorrect-owner-password');
+    await password.press('Enter');
+    await expect(page.getByRole('alert')).toHaveText('Incorrect username or password');
+    await expect(password).toBeFocused();
+    await password.fill(ownerPassword);
+    await password.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Set up your workspace' })).toBeVisible();
+    await snap(page, 'first-use-desktop-setup');
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.reload();
+    const name = page.getByLabel('Workspace name');
+    await expect(name).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Create workspace' })).toBeFocused();
+    assert.equal(await page.evaluate(() => document.activeElement.matches(':focus-visible')), true);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('Enter a workspace name');
+    await expect(name).toHaveAttribute('aria-invalid', 'true');
+    await expect(name).toBeFocused();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+    await snap(page, 'first-use-phone-error');
+
+    await page.keyboard.type(workspace);
+    await page.keyboard.press('Enter');
+    const create = page.getByRole('button', { name: 'Create your first form' });
+    await expect(create).toBeFocused();
+    await expect(page.getByText(workspace, { exact: true })).toBeVisible();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+    await snap(page, 'first-use-phone-empty');
+    assert.equal((await saveWorkspace({ name: 'Former setup tab', initial: true })).status(), 409);
+    assert.equal((await (await owner.request.get(origin + '/api/workspace')).json()).name, workspace);
+    await page.keyboard.press('Enter');
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await expect(page.getByRole('heading', { name: 'Edit form' })).toBeVisible();
+    const id = new URL(page.url()).pathname.split('/').at(-1);
+    await page.getByLabel('Form title').fill(title);
+    await page.getByRole('button', { name: 'Add question' }).click();
+    await page.getByRole('textbox', { name: 'Question 1 text' }).fill(question);
+    await page.getByRole('checkbox', { name: 'Required' }).check();
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+    assert.equal((await external.request.get(origin + '/api/public/forms/' + id)).status(), 404);
+    const results = origin + '/responses/' + id;
+    await page.goto(results);
+    await expect(page.getByRole('heading', { name: 'No responses yet' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+    await snap(page, 'first-use-desktop-no-response');
+    await page.getByRole('button', { name: 'Edit form' }).click();
+    await expect(page.getByRole('textbox', { name: 'Question 1 text' })).toHaveValue(question);
+    await page.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(page.locator('#publication-state')).toHaveText('Published');
+    await page.reload();
+    await page.getByRole('button', { name: 'Copy link', exact: true }).click();
+    const publicLink = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(publicLink, origin + '/f/' + id);
+    await snap(page, 'first-use-desktop-published');
+
+    await response.goto(publicLink);
+    const input = response.getByRole('textbox', { name: question });
+    await expect(input).toBeFocused();
+    await response.keyboard.press('Enter');
+    await expect(response.getByRole('alert')).toHaveText('This question is required');
+    await expect(input).toBeFocused();
+    assert.equal(await response.evaluate(() => document.documentElement.scrollWidth), 375);
+    await snap(response, 'first-use-phone-respondent-error');
+    await response.keyboard.type(answer);
+    await response.keyboard.press('Enter');
+    await expect(response.getByRole('heading', { name: 'Thank you' })).toBeFocused();
+    await snap(response, 'first-use-phone-respondent-done');
+    assert.equal((await external.request.get(origin + '/api/forms/' + id + '/responses')).status(), 401);
+    assert.equal((await external.request.post(origin + '/api/forms/' + id + '/responses/query', { data: { exportAll: true } })).status(), 401);
+
+    await page.goto(results);
+    await expect(page.getByText(answer, { exact: true })).toBeVisible();
+    await restart();
+    await page.reload();
+    await expect(page.getByText(answer, { exact: true })).toBeVisible();
+    const stored = await (await owner.request.get(origin + '/api/forms/' + id + '/responses')).json();
+    assert.equal(stored.responses.length, 1);
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export CSV' }).click();
+    const file = await download;
+    const csv = await readFile(await file.path(), 'utf8');
+    assert.equal(csv.trim().split('\r\n').length, 2);
+    assert.ok(csv.includes(question) && csv.includes(answer));
+    await snap(page, 'first-use-desktop-results');
+    await page.goto(origin);
+    await expect(page.getByText(workspace, { exact: true })).toBeVisible();
+    await expect(page.getByText('1 response', { exact: false })).toBeVisible();
+    console.log('First use verified: empty migrated workspace, owner validation, private draft, keyboard-only respondent, persisted Results and CSV after restart.');
+  } finally {
+    const clips = [[page.video(), 'first-use-owner.webm'], [response.video(), 'first-use-respondent.webm']];
+    await Promise.all([owner.close(), external.close()]);
+    if (recordings) {
+      for (const [clip, name] of clips) if (clip) await rename(await clip.path(), join(recordings, name));
+    }
+  }
+}

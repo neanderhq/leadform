@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { seed } from '../.neander/seed.mjs';
+import { verifyFirstUse } from './verify-first-use.mjs';
 import {
   startControlledAlertProvider, verifyInlineEmbed, verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
@@ -16,7 +18,10 @@ import {
 const exec = promisify(execFile);
 const image = process.env.NEANDER_TEMPLATE_IMAGE;
 const databaseUrl = process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL;
-assert.ok(image, 'The shared verifier must supply its built image');
+const localNode = process.env.LEADFORM_VERIFY_LOCAL_NODE === '1';
+const localEnvironment = Object.fromEntries(Object.entries(process.env)
+  .filter(([key]) => !key.startsWith('AWS_') && !['NEANDER_EMAIL_FROM', 'LEADFORM_ALERT_TO'].includes(key)));
+assert.ok(image || localNode, 'The shared verifier must supply its built image');
 assert.ok(databaseUrl, 'An explicitly disposable test database is required');
 assert.equal(process.env.DATABASE_URL, databaseUrl);
 const origin = new URL(process.env.NEANDER_TEMPLATE_TEST_ORIGIN || 'http://127.0.0.1:8080');
@@ -26,7 +31,7 @@ const name = `leadform-template-check-${randomUUID().slice(0, 12)}`;
 const directory = await mkdtemp(join(tmpdir(), 'leadform-template-'));
 const bundle = join(directory, 'neander_environment');
 const runtimeDatabase = new URL(databaseUrl);
-if (process.platform === 'darwin' && ['localhost', '127.0.0.1'].includes(runtimeDatabase.hostname)) runtimeDatabase.hostname = 'host.docker.internal';
+if (!localNode && process.platform === 'darwin' && ['localhost', '127.0.0.1'].includes(runtimeDatabase.hostname)) runtimeDatabase.hostname = 'host.docker.internal';
 const environment = { DATABASE_URL: runtimeDatabase.href, OWNER_PASSWORD: process.env.OWNER_PASSWORD, SESSION_SECRET: process.env.SESSION_SECRET, APP_ORIGIN: origin.origin };
 assert.ok(environment.OWNER_PASSWORD && environment.SESSION_SECRET);
 const writeRuntime = options => writeFile(bundle, Object.entries({ ...environment, ...options }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', { mode: 0o644 });
@@ -47,19 +52,134 @@ async function json(response, status = 200) {
   return response.json();
 }
 const networking = process.platform === 'linux' ? ['--network', 'host', '--env', `PORT=${origin.port || 80}`] : ['--publish', `127.0.0.1:${origin.port || 80}:8080`];
-const startContainer = (extra = []) => exec('docker', [
-  'run', '--detach', '--name', name, '--mount', `type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`,
-  ...networking, ...extra, image,
-], { timeout: 60000 });
-try {
-  await startContainer();
+let localProcess;
+let launchEnvironment;
+async function startRuntime(settings = {}, sdkEnvironment = {}) {
+  launchEnvironment = [settings, sdkEnvironment];
+  if (localNode) {
+    localProcess = spawn(process.execPath, ['server.js'], {
+      env: { ...localEnvironment, ...environment, ...settings, ...sdkEnvironment, NODE_ENV: 'production', PORT: origin.port || 80 },
+      stdio: ['ignore', 'inherit', 'inherit'],
+    });
+  } else {
+    await writeRuntime(settings);
+    await exec('docker', [
+      'run', '--detach', '--name', name, '--mount', `type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`,
+      ...networking, ...Object.entries(sdkEnvironment).flatMap(([key, value]) => ['--env', key + '=' + value]), image,
+    ], { timeout: 60000 });
+  }
   await ready();
+}
+async function stopRuntime() {
+  if (localNode) {
+    if (localProcess?.exitCode === null && localProcess?.signalCode === null) {
+      const finished = once(localProcess, 'exit');
+      localProcess.kill();
+      await finished;
+    }
+    localProcess = undefined;
+  } else {
+    await exec('docker', ['rm', '--force', name]);
+  }
+}
+async function restart() {
+  await stopRuntime();
+  await startRuntime(...launchEnvironment);
+}
+
+const stem = 'leadform_' + randomUUID().replaceAll('-', '').slice(0, 12);
+const freshSchema = stem + '_fresh';
+const legacySchema = stem + '_legacy';
+const missingRecipientSchema = stem + '_legacy_missing_recipient';
+const schemas = [freshSchema, legacySchema, missingRecipientSchema];
+const providerHostname = !localNode && process.platform === 'darwin' ? 'host.docker.internal' : '127.0.0.1';
+function schemaUrl(url, schema) {
+  const scoped = new URL(url);
+  scoped.searchParams.set('options', '-c search_path=' + schema);
+  return scoped.href;
+}
+
+async function verifyLegacyUpgrade(schema, authorizedRecipient) {
+  const legacyDb = new Client({ connectionString: schemaUrl(databaseUrl, schema) });
+  const provider = await startControlledAlertProvider();
+  await legacyDb.connect();
+  try {
+    for (const filename of ['001-initial.sql', '002-form-publication.sql', '003-response-alerts.sql']) {
+      await legacyDb.query(await readFile(new URL('../db/schema/' + filename, import.meta.url), 'utf8'));
+    }
+    await legacyDb.query(`
+      INSERT INTO forms (id,title,created_at,updated_at,published_snapshot,alerts_enabled)
+      VALUES ('legacy-form','Legacy enquiries','2026-11-15','2026-11-16',
+        '{"version":1,"title":"Legacy enquiries","questions":[{"id":"notes","title":"Notes","type":"short","required":true}]}',true);
+      INSERT INTO responses (id,form_id,answers,submitted_at) VALUES
+        ('old-accepted','legacy-form','{"notes":"Existing notes"}','2026-11-16'),
+        ('old-queued','legacy-form','{}','2026-11-17'),
+        ('old-uncertain','legacy-form','{}','2026-11-18');
+      INSERT INTO response_alerts (response_id,payload,state,attempts,provider_id) VALUES
+        ('old-accepted','{"to":["old@example.invalid"]}','accepted',1,'prior-receipt'),
+        ('old-queued','{"to":["old@example.invalid"]}','queued',0,NULL),
+        ('old-uncertain','{"to":["old@example.invalid"]}','sending',1,NULL);
+    `);
+    const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
+    const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
+    await startRuntime({
+      ...provider.config,
+      DATABASE_URL: schemaUrl(runtimeDatabase, schema),
+      ...(authorizedRecipient ? { LEADFORM_ALERT_TO: authorizedRecipient } : {}),
+    }, provider.sdkEnvironment(providerHostname));
+    assert.deepEqual((await legacyDb.query('SELECT id,title,published_snapshot FROM forms')).rows, before.rows);
+    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
+    const optIn = () => legacyDb.query('SELECT alerts_enabled,alerts_recipient_revision FROM forms');
+    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
+    assert.deepEqual((await legacyDb.query('SELECT alert_recipient FROM leadform_workspace')).rows,
+      authorizedRecipient ? [{ alert_recipient:authorizedRecipient }] : []);
+    assert.deepEqual((await legacyDb.query('SELECT state,provider_id FROM response_alerts ORDER BY response_id')).rows, [
+      { state:'accepted',provider_id:'prior-receipt' }, { state:'failed',provider_id:null }, { state:'unconfirmed',provider_id:null },
+    ]);
+    await restart();
+    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
+    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
+    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
+    const response = await fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
+      method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({
+        version:1, submissionId:randomUUID(), answers:{ notes:'Fictional submission after upgrade' },
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 4);
+    if (authorizedRecipient) {
+      await expect.poll(() => provider.requests.length).toBe(1);
+      assert.deepEqual(provider.requests[0].Destination.ToAddresses, [authorizedRecipient]);
+      assert.ok(provider.requests[0].Content.Simple.Body.Text.Data.includes('/responses/legacy-form'));
+      await expect.poll(async () =>
+        (await legacyDb.query("SELECT state FROM response_alerts WHERE provider_id='legacy-native-accepted'")).rows[0]?.state).toBe('accepted');
+      console.log('Legacy opted-in form kept its setting after restart and sent the first native alert to the same authorized fictional recipient.');
+    } else {
+      assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM response_alerts')).rows[0].count, 3);
+      assert.equal(provider.requests.length, 0);
+      console.log('Legacy opted-in form retained its pending setting without sending when recipient authorization was unavailable. A historical receipt did not authorize delivery.');
+    }
+  } finally {
+    await stopRuntime().catch(() => {});
+    await legacyDb.end();
+    await provider.close();
+  }
+}
+
+try {
   await db.connect(); connected = true;
+  for (const schema of schemas) await db.query('CREATE SCHEMA ' + schema);
+  await exec('npx', ['playwright', 'install', ...(process.platform === 'linux' && !localNode ? ['--with-deps'] : []), 'chromium'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+  browser = await chromium.launch();
+  await startRuntime({ DATABASE_URL: schemaUrl(runtimeDatabase, freshSchema) });
+  await verifyFirstUse({ browser, origin:origin.origin, ownerPassword:environment.OWNER_PASSWORD, restart });
+  await stopRuntime();
+  await verifyLegacyUpgrade(legacySchema, 'old@example.invalid');
+  await verifyLegacyUpgrade(missingRecipientSchema);
+  await startRuntime();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM forms')).rows[0].count, 3);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 5);
   assert.deepEqual(await seed(databaseUrl), { created: false });
-  await exec('npx', ['playwright', 'install', ...(process.platform === 'linux' ? ['--with-deps'] : []), 'chromium'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
-  browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: 'UTC', extraHTTPHeaders: { origin: origin.origin } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -248,8 +368,7 @@ try {
   assert.deepEqual(await Promise.all([seed(databaseUrl), seed(databaseUrl)]), [{ created: false }, { created: false }]);
   assert.equal((await context.request.get(`${origin.origin}/api/forms/${deletedForm.id}`)).status(), 404);
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}`))).title, 'Project enquiry — edited');
-  await exec('docker', ['restart', name], { timeout: 60000 });
-  await ready();
+  await restart();
   assert.equal((await json(await context.request.get(`${origin.origin}/api/session`))).owner, true, 'Owner session must survive restart');
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}`))).title, 'Project enquiry — edited');
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}/responses`))).responses.length, 3);
@@ -287,30 +406,37 @@ try {
   await db.query('DELETE FROM responses WHERE id=$1', [added.id]);
   await db.query('INSERT INTO forms (id,title,description,questions,design,created_at,updated_at,draft_version,published_snapshot) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [deletedForm.id, deletedForm.title, deletedForm.description, deletedForm.questions, deletedForm.design, deletedForm.created_at, deletedForm.updated_at, deletedForm.draft_version, deletedForm.published_snapshot]);
   for (const row of deletedResponses) await db.query('INSERT INTO responses (id,form_id,answers,submitted_at) VALUES ($1,$2,$3,$4)', [row.id, row.form_id, row.answers, row.submitted_at]);
-  await exec('docker', ['rm', '--force', name]);
+  await stopRuntime();
   controlledProvider = await startControlledAlertProvider();
-  await writeRuntime(controlledProvider.config);
-  const preload = join(directory, 'leadform-test-provider.mjs');
-  await writeFile(preload, controlledProvider.preload, { mode:0o644 });
-  await startContainer([
-    '--mount', `type=bind,src=${preload},dst=/run/leadform-test-provider.mjs,readonly`,
-    '--env', 'NODE_OPTIONS=--import=/run/leadform-test-provider.mjs',
-  ]);
-  await ready();
-  await verifyResponseAlerts({
-    page, ownerRequest, anonymous, db, origin:origin.origin, provider:controlledProvider, ownerPassword:environment.OWNER_PASSWORD,
-    restart: async () => { await exec('docker', ['restart', name]); await ready(); },
-  });
+  await startRuntime(controlledProvider.config, controlledProvider.sdkEnvironment(providerHostname));
+  const previousWorkspace = (await db.query('SELECT * FROM leadform_workspace WHERE id=1')).rows[0];
+  try {
+    await verifyResponseAlerts({
+      page, ownerRequest, anonymous, db, origin:origin.origin, provider:controlledProvider, ownerPassword:environment.OWNER_PASSWORD, restart,
+    });
+  } finally {
+    if (previousWorkspace) {
+      await db.query('UPDATE leadform_workspace SET name=$1,alert_recipient=$2,recipient_revision=$3 WHERE id=1',
+        [previousWorkspace.name, previousWorkspace.alert_recipient, previousWorkspace.recipient_revision]);
+    } else {
+      await db.query('DELETE FROM leadform_workspace WHERE id=1');
+    }
+  }
   assert.deepEqual(pageErrors, []);
-  console.log('Built-image verification passed: mounted runtime secret bundle, owner login, seeded editor, private drafts, explicit publication and version checks, public branching/submission/validation, responses/CSV, concurrent seed retries, preserved edits/deletion, and database/session persistence after restart.');
+  console.log((localNode ? 'Local production-process' : 'Built-image') + ' verification passed: workspace setup, owner login, seeded editor, private drafts, publication, public submission, responses/CSV and restart persistence.');
 } catch (error) {
-  const logs = await exec('docker', ['logs', '--tail', '80', name]).catch(() => ({ stdout: '', stderr: '' }));
-  console.error(logs.stdout, logs.stderr);
+  if (!localNode) {
+    const logs = await exec('docker', ['logs', '--tail', '80', name]).catch(() => ({ stdout: '', stderr: '' }));
+    console.error(logs.stdout, logs.stderr);
+  }
   throw error;
 } finally {
   if (browser) await browser.close();
-  if (connected) await db.end();
-  await exec('docker', ['rm', '--force', name]).catch(() => {});
+  await stopRuntime().catch(() => {});
+  if (connected) {
+    for (const schema of schemas) await db.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
+    await db.end();
+  }
   if (controlledProvider) await controlledProvider.close();
   await rm(directory, { recursive: true, force: true });
 }

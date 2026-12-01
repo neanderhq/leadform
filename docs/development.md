@@ -37,24 +37,40 @@ projects created from the private starter stay private through delivery review;
 their publication is a separate owner decision. Commercial scope, prices and
 freelancer negotiations belong outside source repositories.
 
+## Workspace setup
+
+From the home page, the owner signs in with the instance's assigned
+`OWNER_PASSWORD`. An empty workspace asks for a name. Existing forms keep their
+drafts, responses and publication state during the upgrade. The owner can
+name an existing workspace from Workspace settings. Respondents open a link or
+embed without an owner session.
+
 ## Optional email alerts
 
-Set `LEADFORM_RESEND_API_KEY`, `LEADFORM_ALERT_FROM` and `LEADFORM_ALERT_TO`
-in the runtime environment or mounted secret bundle. Use a Resend sending key,
-an address on a verified sender domain, and the instance owner's approved
-mailbox. Supply each address without a display name. The Results screen lets the
-owner opt in per form. It displays an unconfigured state until all three
-settings are supplied. The normal template startup requires none of them.
+The Compose recipe declares managed email for the app. Neander supplies the
+default AWS SDK credentials, region, assigned sender and SES configuration set.
+No app-owned provider key or external provider account is required.
 
-The server sends a protected Results link through the Resend HTTPS API.
-Provider acceptance is separate from inbox delivery. Pending jobs use one
-stable idempotency key per response, with up to five attempts in 23 hours.
-The app drains the queue while the process is active and resumes on restart.
-When the retry window closes after an attempted send without confirmation,
-Results shows an unconfirmed status. A host that suspends its process can
-defer a retry until it starts again.
-On a sender or recipient change, jobs addressed to the prior configuration
-fail visibly instead of being rerouted.
+In Workspace settings the owner saves an authorized recipient address. This
+sends no email and does not opt in a form. Enable alerts for individual forms
+from Results. Changing or clearing the address disables existing opt-ins and
+closes unsent jobs for the prior recipient. A send already in flight may complete
+at the original address.
 
-See the [Send Email API](https://resend.com/docs/api-reference/emails/send-email)
-and [idempotency contract](https://resend.com/docs/dashboard/emails/idempotency-keys).
+During an upgrade, Leadform can resume opted-in forms at their original address
+when the prior authorized `LEADFORM_ALERT_TO` is present in the trusted runtime
+environment. It adopts that address once and only associates it with unchanged
+workspace settings. This value is recipient data from the former configuration.
+The runtime sends exclusively through the native SES binding. If the previous
+authorized address cannot be recovered, Leadform preserves the opt-in as pending
+and the owner confirms the current workspace mailbox before each affected form
+resumes. Previous delivery receipts do not authorize a recipient. Accepted
+legacy history is preserved and outstanding legacy jobs are closed.
+
+Each accepted submission queues a private Results link with no answer data.
+The server resumes queued work while the process is active. Definite throttles
+are retried up to five times in 23 hours. A provider request with an uncertain
+result is reported as unconfirmed and is not automatically retried, including
+after restart. Provider acceptance and inbox delivery are distinct states.
+
+See the [SES API contract](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).
