@@ -18,7 +18,16 @@ The existing JavaScript syntax checks remain the static gate.
 
 ## Production smoke coverage
 
-Owner login, seeded editor, public branching/submission/validation, responses/CSV, seed retries and database/session persistence after restart.
+The suite starts from a migrated empty PostgreSQL schema and tests owner
+credential recovery, named workspace setup, a private first draft, a public
+submission by a separate 375 CSS pixel keyboard-only respondent, and Results/CSV
+after restart. A second disposable schema verifies an upgrade from the prior
+schema and preserves the old form, publication, responses and delivery receipts.
+The migration regression verifies a pre-enabled form keeps sending to the same
+trusted prior address after upgrade and restart. It also verifies that a
+historical receipt alone leaves the legacy preference pending and sends nothing.
+
+Owner login, seeded editor, private draft reload, first and later publication, responses collected during draft edits, stale publication and submission checks, edits during an in-flight save, keyboard focus after adding or moving a question, public branching and validation at 375 CSS pixels, one response from repeated submission activation, responses/CSV, seed retries and database/session persistence after restart.
 
 CI supplies only fictional credentials and an isolated local PostgreSQL service.
 `DATABASE_URL` and `NEANDER_TEMPLATE_TEST_DATABASE_URL` must identify the same
@@ -27,6 +36,13 @@ migration/seed commands before invoking the smoke suite. `.github/workflows/chec
 is the executable setup reference; test credentials there are CI fixtures.
 The suite starts/stops its own local app container and writes synthetic records.
 Never copy these commands onto an existing customer database.
+
+The alert regression uses the native AWS SDK against a local SES protocol fixture
+with fictional request-signing values. It checks accepted, throttled, rejected
+and unconfirmed responses. The CI entry point runs the built Docker image. On a
+development host, `LEADFORM_VERIFY_LOCAL_NODE=1 npm run test:production` runs
+the same assertions using the local production-mode Node process and disposable
+test database. That mode does not exercise the container recipe or real AWS.
 
 Passing this CI establishes the assertions in the existing suites, not complete
 product acceptance, physical-device/mobile coverage, managed Neon/Cloud Run

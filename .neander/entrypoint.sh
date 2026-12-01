@@ -7,6 +7,9 @@ while IFS= read -r line || [ -n "$line" ]; do
     APP_ORIGIN=*) export APP_ORIGIN="${line#*=}" ;;
     OWNER_PASSWORD=*) export OWNER_PASSWORD="${line#*=}" ;;
     SESSION_SECRET=*) export SESSION_SECRET="${line#*=}" ;;
+    LEADFORM_ALERT_TO=*) export LEADFORM_ALERT_TO="${line#*=}" ;;
+    LEADFORM_RESEND_API_KEY=*|LEADFORM_ALERT_FROM=*) ;;
+    AWS_REGION=*|NEANDER_EMAIL_FROM=*|AWS_SES_CONFIGURATION_SET=*) export "$line" ;;
     '') ;;
     *) echo "unexpected environment entry" >&2; exit 1 ;;
   esac

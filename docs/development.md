@@ -36,3 +36,41 @@ This existing repository remains public under its current MIT license. New clien
 projects created from the private starter stay private through delivery review;
 their publication is a separate owner decision. Commercial scope, prices and
 freelancer negotiations belong outside source repositories.
+
+## Workspace setup
+
+From the home page, the owner signs in with the instance's assigned
+`OWNER_PASSWORD`. An empty workspace asks for a name. Existing forms keep their
+drafts, responses and publication state during the upgrade. The owner can
+name an existing workspace from Workspace settings. Respondents open a link or
+embed without an owner session.
+
+## Optional email alerts
+
+The Compose recipe declares managed email for the app. Neander supplies the
+default AWS SDK credentials, region, assigned sender and SES configuration set.
+No app-owned provider key or external provider account is required.
+
+In Workspace settings the owner saves an authorized recipient address. This
+sends no email and does not opt in a form. Enable alerts for individual forms
+from Results. Changing or clearing the address disables existing opt-ins and
+closes unsent jobs for the prior recipient. A send already in flight may complete
+at the original address.
+
+During an upgrade, Leadform can resume opted-in forms at their original address
+when the prior authorized `LEADFORM_ALERT_TO` is present in the trusted runtime
+environment. It adopts that address once and only associates it with unchanged
+workspace settings. This value is recipient data from the former configuration.
+The runtime sends exclusively through the native SES binding. If the previous
+authorized address cannot be recovered, Leadform preserves the opt-in as pending
+and the owner confirms the current workspace mailbox before each affected form
+resumes. Previous delivery receipts do not authorize a recipient. Accepted
+legacy history is preserved and outstanding legacy jobs are closed.
+
+Each accepted submission queues a private Results link with no answer data.
+The server resumes queued work while the process is active. Definite throttles
+are retried up to five times in 23 hours. A provider request with an uncertain
+result is reported as unconfirmed and is not automatically retried, including
+after restart. Provider acceptance and inbox delivery are distinct states.
+
+See the [SES API contract](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).

@@ -12,14 +12,14 @@ A single-owner form builder for enquiries, feedback and registrations.
 
 - Create and style forms using several question types.
 - Use conditional branching to guide respondents.
-- Share public forms and preview drafts.
+- Save private drafts, preview changes and publish to a stable public link.
 - Collect responses and export them to CSV.
 
 ## How this fits into Neander
 
-This is the open-source app behind Neander’s **Leadform** starter. You can
-run and modify it on its own without a Neander account, or use it as a starting
-point in Neander.
+This is the open-source app behind Neander’s **Leadform** starter. Neander
+provides its PostgreSQL database, app origin, runtime secrets and managed email.
+Local runs use a disposable database and fictional verification settings.
 
 1. Choose **Use Template** in [Neander](https://neander.ai).
 2. Neander creates a normal project from a registered version of this repository,
@@ -32,7 +32,7 @@ Your project starts from one version. Later changes to this repository or the
 template library do not overwrite your project. Linked IDE projects use their
 checkout; web projects use Neander’s managed project source.
 
-## Run locally
+## Develop locally
 
 Stack: Node.js, Express, PostgreSQL and a browser JavaScript client.
 
@@ -89,24 +89,26 @@ publishes a project. Keep your local environment file out of Git.
 ### 4. Initialize and start
 
 ```sh
-npm run db:seed
 npm run dev
 ```
 
 Open **http://127.0.0.1:3000**.
 
-Sign in as **`admin`** with the `OWNER_PASSWORD` you configured.
+Sign in as **`admin`** with the `OWNER_PASSWORD` you configured. Name your
+workspace and create your first form. To try the seeded demo instead, run
+`npm run db:seed` on a disposable database before starting the app.
 
 ### Try the form flow
 
-Open **Project enquiry**, edit a question, then use its public form link to submit a response. Return to **View responses** to inspect or export the result.
+Open **Project enquiry**, edit a question and choose **Save draft**. The live form keeps its published version until you choose **Publish changes**. Open the public link to submit a response, then return to **View responses** to inspect or export it. A new form becomes public when you first choose **Publish**.
 
 ## Sample data
 
 Three fictional forms—Project enquiry, Workshop feedback and Community meetup—with five example responses.
 
 All sample people, organizations and responses are fictional. Seed retries preserve
-existing changes and credentials. Normal app restarts do not reset your data.
+existing changes and credentials. Normal app restarts preserve the workspace,
+forms and responses.
 
 ## Development and checks
 

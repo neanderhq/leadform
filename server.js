@@ -8,12 +8,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { initializeSchema } from './db/schema.mjs';
+import { createResponseAlerts } from './response-alerts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 for (const name of ['DATABASE_URL', 'OWNER_PASSWORD', 'SESSION_SECRET', 'APP_ORIGIN']) {
   if (!process.env[name]) throw new Error(`${name} is required`);
 }
-const appOrigin = new URL(process.env.APP_ORIGIN).origin;
+const appUrl = new URL(process.env.APP_ORIGIN);
+const appOrigin = appUrl.origin;
+const loopback = appUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(appUrl.hostname);
+const embedAncestors = loopback
+  ? 'https: http://localhost:* http://127.0.0.1:* http://[::1]:*'
+  : 'https:';
 const pgPool = new Pool({ connectionString: process.env.DATABASE_URL });
 const postgresSql = sql => {
   let parameterIndex = 0;
@@ -24,7 +30,10 @@ const db = {
   async all(sql, values = []) { return (await pgPool.query(postgresSql(sql), values)).rows; },
   async run(sql, values = []) { return { changes: (await pgPool.query(postgresSql(sql), values)).rowCount }; }
 };
+const validRecipient = address => validEmail(address) && !/[\u0000-\u0020\u007f<>,;"]/.test(address);
 await initializeSchema(pgPool);
+await adoptLegacyAlertRecipient(process.env.LEADFORM_ALERT_TO?.trim());
+const alerts = createResponseAlerts(pgPool, appOrigin);
 const sessionSecret = process.env.SESSION_SECRET;
 const sessionStore = new (connectPgSimple(session))({ pool: pgPool, tableName: 'leadform_sessions', createTableIfMissing: false });
 const app = express();
@@ -56,7 +65,13 @@ const ownerOnly = (req, res, next) => {
 const loginLimit = rateLimit({ windowMs: 15 * 60_000, limit: 10, skipSuccessfulRequests: true, standardHeaders: 'draft-8', legacyHeaders: false });
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const now = () => new Date().toISOString();
-const parseForm = (row) => ({ ...row, ...(row.response_count === undefined ? {} : { response_count: Number(row.response_count) }), questions: JSON.parse(row.questions), design: JSON.parse(row.design) });
+const parseForm = ({ published_snapshot, alerts_recipient_revision: _recipientRevision, ...row }) => ({
+  ...row,
+  ...(row.response_count === undefined ? {} : { response_count: Number(row.response_count) }),
+  questions: JSON.parse(row.questions),
+  design: JSON.parse(row.design),
+  published_version: published_snapshot?.version ?? null
+});
 
 app.post('/api/login', protectMutation, loginLimit, (req, res) => {
   const { username, password } = req.body || {};
@@ -78,6 +93,84 @@ app.get('/api/session', (req, res) => {
   req.session.csrfToken ||= crypto.randomBytes(32).toString('hex');
   res.json({ owner: Boolean(req.session.owner), showDefaults: false, csrfToken: req.session.csrfToken });
 });
+
+async function updateWorkspaceSettings(work) {
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('leadform-workspace-settings'))");
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function adoptLegacyAlertRecipient(recipient) {
+  // The legacy runtime value was the authorization for opted-in forms. An
+  // address in an old delivery receipt only describes a past send.
+  if (!validRecipient(recipient)) return;
+  await updateWorkspaceSettings(async client => {
+    const pending = await client.query('SELECT 1 FROM forms WHERE alerts_enabled AND alerts_recipient_revision IS NULL LIMIT 1');
+    if (!pending.rowCount) return;
+    await client.query(`
+      INSERT INTO leadform_workspace (id,name,alert_recipient) VALUES (1,'Workspace',$1)
+      ON CONFLICT (id) DO NOTHING
+    `, [recipient]);
+    await client.query(`
+      UPDATE forms SET alerts_recipient_revision=w.recipient_revision
+      FROM leadform_workspace w
+      WHERE w.id=1 AND w.alert_recipient=$1 AND forms.alerts_enabled AND forms.alerts_recipient_revision IS NULL
+    `, [recipient]);
+  });
+}
+
+const workspaceView = workspace => ({
+  name: workspace?.name ?? null,
+  alertRecipient: workspace?.alert_recipient ?? '',
+  emailAvailable: alerts.available,
+});
+app.get('/api/workspace', ownerOnly, asyncRoute(async (_req, res) => {
+  res.json(workspaceView(await db.get('SELECT name,alert_recipient FROM leadform_workspace WHERE id=1')));
+}));
+app.put('/api/workspace', ownerOnly, asyncRoute(async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const recipient = typeof req.body?.alertRecipient === 'string' ? req.body.alertRecipient.trim() : '';
+  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
+    return res.status(400).json({ error: 'Enter a workspace name between 1 and 80 characters.', field: 'name' });
+  }
+  if ((req.body?.alertRecipient !== undefined && typeof req.body.alertRecipient !== 'string')
+      || (recipient && !validRecipient(recipient))) {
+    return res.status(400).json({ error: 'Enter one valid email address or leave it blank.', field: 'alertRecipient' });
+  }
+  const workspace = await updateWorkspaceSettings(async client => {
+    const { rows: [previous] } = await client.query('SELECT * FROM leadform_workspace WHERE id=1');
+    // A second initial setup can't replace a workspace created in another tab.
+    if (req.body?.initial === true && previous) return null;
+    const nextRecipient = req.body?.alertRecipient === undefined ? previous?.alert_recipient ?? null : recipient || null;
+    const changed = previous && nextRecipient !== previous.alert_recipient;
+    const { rows: [saved] } = await client.query(`
+      INSERT INTO leadform_workspace (id,name,alert_recipient) VALUES (1,$1,$2)
+      ON CONFLICT (id) DO UPDATE SET name=$1,alert_recipient=$2,
+        recipient_revision=leadform_workspace.recipient_revision+$3
+      RETURNING name,alert_recipient
+    `, [name, nextRecipient, changed ? 1 : 0]);
+    if (changed) {
+      await client.query(`
+        UPDATE forms SET alerts_enabled=false,alerts_recipient_revision=NULL
+        WHERE alerts_enabled AND alerts_recipient_revision IS NOT NULL
+      `);
+      await client.query("UPDATE response_alerts SET state='failed' WHERE state='queued'");
+    }
+    return saved;
+  });
+  if (!workspace) return res.status(409).json({ error: 'This workspace is already set up. Return to your forms.' });
+  res.json(workspaceView(workspace));
+}));
 
 app.get('/api/forms', ownerOnly, asyncRoute(async (_req, res) => {
   const rows = await db.all(`SELECT f.*, (SELECT COUNT(*) FROM responses r WHERE r.form_id=f.id) AS response_count FROM forms f ORDER BY f.created_at DESC`);
@@ -143,30 +236,153 @@ app.get('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
 }));
 app.put('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
   const { title, description, questions, design } = req.body || {};
-  if (!await db.get('SELECT id FROM forms WHERE id=?', [req.params.id])) return res.status(404).json({ error: 'Form not found' });
   const validation = validateQuestions(questions);
   if (!validation.valid) return res.status(400).json({ error: validation.error, ...(validation.questionIndex === undefined ? {} : { questionIndex: validation.questionIndex }) });
   if (!isValidDesign(design)) return res.status(400).json({ error: 'Invalid design configuration' });
   const savedDesign = { ...defaultDesign, ...design };
-  await db.run('UPDATE forms SET title=?,description=?,questions=?,design=?,updated_at=? WHERE id=?', [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), now(), req.params.id]);
-  res.json(parseForm(await db.get('SELECT * FROM forms WHERE id=?', [req.params.id])));
+  const row = await db.get(
+    'UPDATE forms SET title=?,description=?,questions=?,design=?,updated_at=?,draft_version=draft_version+1 WHERE id=? RETURNING *',
+    [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), now(), req.params.id]
+  );
+  return row ? res.json(parseForm(row)) : res.status(404).json({ error: 'Form not found' });
+}));
+app.post('/api/forms/:id/publish', ownerOnly, asyncRoute(async (req, res) => {
+  const version = req.body?.version;
+  if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647) {
+    return res.status(400).json({ error: 'A saved draft version is required' });
+  }
+  const row = await db.get(`
+    UPDATE forms SET published_snapshot=jsonb_build_object(
+      'version', draft_version, 'title', title, 'description', description,
+      'questions', questions::jsonb, 'design', design::jsonb
+    )
+    WHERE id=? AND draft_version=? AND jsonb_array_length(questions::jsonb)>0
+    RETURNING *
+  `, [req.params.id, version]);
+  if (row) return res.json(parseForm(row));
+  const current = await db.get('SELECT draft_version FROM forms WHERE id=?', [req.params.id]);
+  if (!current) return res.status(404).json({ error: 'Form not found' });
+  if (current.draft_version !== version) {
+    return res.status(409).json({ error: 'The saved draft changed. Reload it before publishing.' });
+  }
+  return res.status(400).json({ error: 'Add at least one question before publishing' });
 }));
 app.delete('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
   const result = await db.run('DELETE FROM forms WHERE id=?', [req.params.id]);
   result.changes ? res.json({ ok: true }) : res.status(404).json({ error: 'Form not found' });
 }));
 app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
-  const form = await db.get('SELECT id,questions FROM forms WHERE id=?', [req.params.id]);
+  const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
   if (!form) return res.status(404).json({ error: 'Form not found' });
   const responses = await db.all('SELECT id,answers,submitted_at FROM responses WHERE form_id=? ORDER BY submitted_at DESC', [req.params.id]);
-  res.json({ questions: JSON.parse(form.questions), responses: responses.map(r => ({ id: r.id, answers: JSON.parse(r.answers), submittedAt: r.submitted_at })) });
+  res.json({ questions: form.published_snapshot?.questions ?? [], responses: responses.map(r => ({ id: r.id, answers: JSON.parse(r.answers), submittedAt: r.submitted_at })) });
 }));
 
-const publicForm = id => db.get('SELECT id,title,description,questions,design FROM forms WHERE id=?', [id]);
+
+const responsePageSize = 20;
+const isUtcDay = value => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
+  const date = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+
+app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res) => {
+  const { search = '', from = '', to = '', page = 1, exportAll = false } = req.body ?? {};
+  if (typeof search !== 'string' || search.length > 200 || search.includes(String.fromCharCode(0))) {
+    return res.status(400).json({ error: 'Enter search text of up to 200 characters.' });
+  }
+  if (typeof from !== 'string' || typeof to !== 'string' || (from && !isUtcDay(from)) || (to && !isUtcDay(to))) {
+    return res.status(400).json({ error: 'Enter valid UTC dates.' });
+  }
+  if (from && to && from > to) return res.status(400).json({ error: 'End date must be on or after start date.' });
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000 || typeof exportAll !== 'boolean') {
+    return res.status(400).json({ error: 'Invalid response page.' });
+  }
+
+  const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
+  if (!form) return res.status(404).json({ error: 'Form not found' });
+
+  // Submission timestamps are stored as UTC ISO strings, including the existing seed and historical records.
+  const term = search.trim();
+  const where = ['r.form_id=?'];
+  const params = [req.params.id];
+  if (from) {
+    where.push('r.submitted_at>=?');
+    params.push(from + 'T00:00:00.000Z');
+  }
+  if (to) {
+    where.push('left(r.submitted_at,10)<=?');
+    params.push(to);
+  }
+  if (term) {
+    where.push('EXISTS (SELECT 1 FROM jsonb_each_text(r.answers::jsonb) answer WHERE strpos(lower(answer.value),lower(?))>0)');
+    params.push(term);
+  }
+  const result = await db.get(`
+    WITH matching AS (SELECT r.id, r.answers, r.submitted_at FROM responses r WHERE ${where.join(' AND ')}),
+         response_page AS (
+           SELECT * FROM matching ORDER BY submitted_at DESC, id DESC ${exportAll ? '' : 'LIMIT ? OFFSET ?'}
+         )
+    SELECT (SELECT count(*)::int FROM matching) AS total,
+           COALESCE(json_agg(response_page ORDER BY submitted_at DESC, id DESC), '[]') AS rows
+    FROM response_page
+  `, exportAll ? params : [...params, responsePageSize, (page - 1) * responsePageSize]);
+  res.json({
+    questions: form.published_snapshot?.questions ?? [],
+    responses: result.rows.map(row => ({ id: row.id, answers: JSON.parse(row.answers), submittedAt: row.submitted_at })),
+    total: result.total,
+    pageSize: responsePageSize,
+  });
+}));
+
+async function alertSettings(id) {
+  const form = await db.get(`
+    SELECT f.alerts_enabled, f.alerts_recipient_revision, w.alert_recipient
+    FROM forms f LEFT JOIN leadform_workspace w ON w.id=1 WHERE f.id=?
+  `, [id]);
+  if (!form) return null;
+  const status = await db.get(`
+    SELECT count(*) FILTER (WHERE a.state IN ('queued','sending'))::int AS queued,
+           count(*) FILTER (WHERE a.state='accepted')::int AS accepted,
+           count(*) FILTER (WHERE a.state='failed')::int AS failed,
+           count(*) FILTER (WHERE a.state='unconfirmed')::int AS unconfirmed
+    FROM response_alerts a JOIN responses r ON r.id=a.response_id WHERE r.form_id=?
+  `, [id]);
+  const pendingRecipient = form.alerts_enabled && form.alerts_recipient_revision === null;
+  return {
+    enabled: form.alerts_enabled, configured: Boolean(alerts.available && form.alert_recipient),
+    ...(pendingRecipient ? { pendingRecipient } : {}), ...status,
+  };
+}
+
+app.get('/api/forms/:id/alerts', ownerOnly, asyncRoute(async (req, res) => {
+  void alerts.processQueue();
+  const status = await alertSettings(req.params.id);
+  return status ? res.json(status) : res.status(404).json({ error: 'Form not found' });
+}));
+app.put('/api/forms/:id/alerts', ownerOnly, asyncRoute(async (req, res) => {
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'Choose whether to enable email alerts.' });
+  const result = await updateWorkspaceSettings(async client => {
+    const { rows: [workspace] } = await client.query('SELECT alert_recipient,recipient_revision FROM leadform_workspace WHERE id=1');
+    if (enabled && (!alerts.available || !workspace?.alert_recipient)) return 'unconfigured';
+    const updated = await client.query('UPDATE forms SET alerts_enabled=$1,alerts_recipient_revision=$2 WHERE id=$3',
+      [enabled, enabled ? workspace.recipient_revision : null, req.params.id]);
+    return updated.rowCount ? 'updated' : 'missing';
+  });
+  if (result === 'unconfigured') return res.status(409).json({ error: 'Email delivery is not configured for this workspace.' });
+  if (result === 'missing') return res.status(404).json({ error: 'Form not found' });
+  res.json(await alertSettings(req.params.id));
+}));
+
+const publicForm = async id => {
+  const row = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [id]);
+  return row?.published_snapshot ? { id, ...row.published_snapshot } : null;
+};
 app.get('/api/public/forms/:id', asyncRoute(async (req, res) => {
   const form = await publicForm(req.params.id);
   if (!form) return res.status(404).json({ error: 'Form not found' });
-  res.json({ ...form, questions: JSON.parse(form.questions), design: JSON.parse(form.design) });
+  res.json(form);
 }));
 const nextId = (question, value, allQuestions, index) => {
   let target;
@@ -204,7 +420,11 @@ const validate = (question, answer) => {
 app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   const form = await publicForm(req.params.id);
   if (!form) return res.status(404).json({ error: 'Form not found' });
-  const questions = JSON.parse(form.questions);
+  const requestedVersion = req.body?.version;
+  if (requestedVersion !== undefined && requestedVersion !== form.version) {
+    return res.status(409).json({ error: 'This form changed while you were answering. Reload to use the current version.' });
+  }
+  const questions = form.questions;
   if (!questions.length) return res.status(400).json({ error: 'This form has no questions' });
   const incoming = req.body?.answers;
   if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return res.status(400).json({ error: 'Invalid submission' });
@@ -220,13 +440,61 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
     if (answer !== undefined && answer !== null) cleaned[id] = String(answer);
   }
   if (path.at(-1) && nextId(questions.find(item => item.id === path.at(-1)), cleaned[path.at(-1)], questions, questions.findIndex(q => q.id === path.at(-1))) !== null) return res.status(400).json({ error: 'Form is not complete' });
-  const responseId = crypto.randomUUID();
-  await db.run('INSERT INTO responses (id,form_id,answers,submitted_at) VALUES (?,?,?,?)', [responseId, req.params.id, JSON.stringify(cleaned), now()]);
+  const token = req.body?.submissionId;
+  if (token !== undefined && (typeof token !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(token))) {
+    return res.status(400).json({ error: 'Invalid submission identifier' });
+  }
+  const responseId = token
+    ? crypto.createHash('sha256').update(JSON.stringify([form.id, token.toLowerCase()])).digest('hex')
+    : crypto.randomUUID();
+  const answers = JSON.stringify(cleaned);
+  const saved = await db.get(`
+    WITH saved AS (
+      INSERT INTO responses (id,form_id,answers,submitted_at)
+      SELECT ?, id, ?, ? FROM forms WHERE id=? AND published_snapshot->>'version'=?
+      ON CONFLICT (id) DO NOTHING
+      RETURNING id, form_id
+    ), queued AS (
+      INSERT INTO response_alerts (response_id,payload)
+      SELECT saved.id, delivery.binding || jsonb_build_object(
+        'recipient',w.alert_recipient,'recipient_revision',w.recipient_revision,'form_id',saved.form_id
+      )
+      FROM saved JOIN forms f ON f.id=saved.form_id
+      JOIN leadform_workspace w ON w.id=1 AND w.recipient_revision=f.alerts_recipient_revision
+      CROSS JOIN (SELECT ?::jsonb AS binding) delivery
+      WHERE f.alerts_enabled AND w.alert_recipient IS NOT NULL AND delivery.binding IS NOT NULL
+      RETURNING response_id
+    )
+    SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
+  `, [responseId, answers, now(), form.id, String(form.version), alerts.binding ? JSON.stringify(alerts.binding) : null]);
+  if (!saved.id) {
+    const replay = token && await db.get('SELECT answers FROM responses WHERE id=? AND form_id=?', [responseId, form.id]);
+    if (replay) return replay.answers === answers
+      ? res.json({ ok: true })
+      : res.status(409).json({ error: 'This submission was already received with different answers.' });
+    return res.status(409).json({ error: 'This form changed while you were answering. Reload to use the current version.' });
+  }
   res.json({ ok: true });
+  if (saved.queued) void alerts.processQueue();
 }));
 
+app.get(/^\/embed\/[^/]+$/, (_req, res) => {
+  res.set('Content-Security-Policy', `frame-ancestors ${embedAncestors}`);
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+app.use((_req, res, next) => {
+  res.set('Content-Security-Policy', "frame-ancestors 'none'");
+  res.set('X-Frame-Options', 'DENY');
+  next();
+});
 app.get('/vendor/purify.min.js', (_req, res) => res.sendFile(path.join(__dirname, 'node_modules/dompurify/dist/purify.min.js')));
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 const port = Number(process.env.PORT) || 3000;
-app.listen(port, '0.0.0.0', () => console.log(`Leadform listening on http://localhost:${port}`));
+app.listen(port, '0.0.0.0', () => {
+  console.log(`Leadform listening on http://localhost:${port}`);
+  if (alerts.available) {
+    void alerts.processQueue();
+    setInterval(() => void alerts.processQueue(), 2000).unref();
+  }
+});
