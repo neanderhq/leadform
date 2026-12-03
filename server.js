@@ -31,12 +31,18 @@ const db = {
   async run(sql, values = []) { return { changes: (await pgPool.query(postgresSql(sql), values)).rowCount }; }
 };
 const validRecipient = address => validEmail(address) && !/[\u0000-\u0020\u007f<>,;"]/.test(address);
-await initializeSchema(pgPool);
-await adoptLegacyAlertRecipient(process.env.LEADFORM_ALERT_TO?.trim());
 const alerts = createResponseAlerts(pgPool, appOrigin);
 const sessionSecret = process.env.SESSION_SECRET;
 const sessionStore = new (connectPgSimple(session))({ pool: pgPool, tableName: 'leadform_sessions', createTableIfMissing: false });
 const app = express();
+let ready = false;
+app.get('/ready', (_req, res) => {
+  res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).end();
+});
+app.use((_req, res, next) => {
+  if (!ready) return res.status(503).end();
+  next();
+});
 app.set('trust proxy', 1);
 app.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false }));
 app.use(express.json({ limit: '1mb' }));
@@ -491,10 +497,12 @@ app.get('/vendor/purify.min.js', (_req, res) => res.sendFile(path.join(__dirname
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 const port = Number(process.env.PORT) || 3000;
-app.listen(port, '0.0.0.0', () => {
-  console.log(`Leadform listening on http://localhost:${port}`);
-  if (alerts.available) {
-    void alerts.processQueue();
-    setInterval(() => void alerts.processQueue(), 2000).unref();
-  }
-});
+app.listen(port, '0.0.0.0');
+await initializeSchema(pgPool);
+await adoptLegacyAlertRecipient(process.env.LEADFORM_ALERT_TO?.trim());
+ready = true;
+console.log(`Leadform listening on http://localhost:${port}`);
+if (alerts.available) {
+  void alerts.processQueue();
+  setInterval(() => void alerts.processQueue(), 2000).unref();
+}
