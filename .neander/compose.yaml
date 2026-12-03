@@ -22,6 +22,7 @@ x-neander:
     service: app
     port: 8080
     root_probe: /
+    startup_probe: /ready
   environment:
     - service: app
       name: DATABASE_URL
