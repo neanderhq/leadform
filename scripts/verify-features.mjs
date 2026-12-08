@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
 
 async function capture(page, name) {
@@ -239,6 +240,7 @@ export async function startControlledAlertProvider() {
       requests.push(body);
       const response = responses.shift();
       assert.ok(response, 'The fixture only accepts explicitly planned provider requests');
+      if (response.delayMs) await delay(response.delayMs);
       reply.writeHead(response.status, { 'content-type': 'application/json', ...(response.headers ?? {}) });
       reply.end(JSON.stringify(response.body));
     } catch {
@@ -318,13 +320,18 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.equal(provider.requests.length, 0);
 
     provider.responses.push(
-      { status:429, headers:{ 'x-amzn-errortype':'TooManyRequestsException' }, body:{ message:'Fixture throttle' } },
+      { status:429, headers:{ 'x-amzn-errortype':'TooManyRequestsException' }, body:{ message:'Fixture throttle' }, delayMs:250 },
       { status:200, body:{ MessageId:'controlled-accepted' } },
       { status:400, headers:{ 'x-amzn-errortype':'MessageRejected' }, body:{ message:'Fixture rejected' } },
       { status:503, body:{ message:'Fixture outcome unavailable' } },
     );
     const double = await Promise.all([post(valid), post(valid)]);
     assert.deepEqual(double.map(reply => reply.status()), [200, 200]);
+    const persisted = await db.query('SELECT id FROM responses WHERE form_id=$1', [form.id]);
+    assert.equal(persisted.rowCount, 1);
+    const responseId = persisted.rows[0].id;
+    const firstAttempt = await db.query('SELECT state, attempts FROM response_alerts WHERE response_id=$1', [responseId]);
+    assert.deepEqual(firstAttempt.rows, [{ state:'queued', attempts:1 }]);
     assert.equal((await post({ ...valid, answers: { ...valid.answers, notes:'Different answer' } })).status(), 409);
     await expect.poll(async () => (await get()).queued).toBe(1);
     await expect.poll(() => provider.requests.length).toBe(1);
@@ -343,10 +350,6 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     }
     assert.ok(!JSON.stringify(first).includes('Fictional private answer'));
     assert.ok(!JSON.stringify(first).includes('casey.alert@example.invalid'));
-    const persisted = await db.query('SELECT id FROM responses WHERE form_id=$1', [form.id]);
-    assert.equal(persisted.rowCount, 1);
-    const responseId = persisted.rows[0].id;
-    await expect.poll(async () => (await db.query('SELECT state FROM response_alerts WHERE response_id=$1', [responseId])).rows[0].state).toBe('queued');
     await db.query('UPDATE response_alerts SET available_at=now() WHERE response_id=$1', [responseId]);
     await restart();
     await expect.poll(async () => (await get()).accepted).toBe(1);
