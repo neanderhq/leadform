@@ -79,8 +79,14 @@ try {
   assert.ok(responseId);
 
   const inspected = new Set();
+  let accepted = 0;
   const deadline = Date.now() + 150_000;
-  while (!messageId && Date.now() < deadline) {
+  while ((!messageId || accepted !== 1) && Date.now() < deadline) {
+    const status = await (await app(`${path}/alerts`)).json();
+    assert.equal(status.enabled && status.configured, true, 'Response alerts stay enabled and configured');
+    assert.equal(status.failed, 0, 'The app marked the response alert as failed');
+    assert.equal(status.unconfirmed, 0, 'The response alert send was not confirmed');
+    accepted = status.accepted;
     for (const summary of (await mailbox('/messages'))['hydra:member']) {
       if (inspected.has(summary.id) || summary.subject !== 'New Leadform response') continue;
       const message = await mailbox(`/messages/${encodeURIComponent(summary.id)}`);
@@ -91,8 +97,9 @@ try {
       }
       inspected.add(summary.id);
     }
-    if (!messageId) await pause(3_000);
+    if (!messageId || accepted !== 1) await pause(3_000);
   }
+  assert.equal(accepted, 1, 'The app records a provider-accepted response alert');
   assert.ok(messageId, 'Leadform delivers an alert for the submitted form');
 } finally {
   try {
