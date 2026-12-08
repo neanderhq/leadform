@@ -461,10 +461,10 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
       ON CONFLICT (id) DO NOTHING
       RETURNING id, form_id
     ), queued AS (
-      INSERT INTO response_alerts (response_id,payload)
+      INSERT INTO response_alerts (response_id,payload,available_at)
       SELECT saved.id, delivery.binding || jsonb_build_object(
         'recipient',w.alert_recipient,'recipient_revision',w.recipient_revision,'form_id',saved.form_id
-      )
+      ), now()+interval '5 seconds'
       FROM saved JOIN forms f ON f.id=saved.form_id
       JOIN leadform_workspace w ON w.id=1 AND w.recipient_revision=f.alerts_recipient_revision
       CROSS JOIN (SELECT ?::jsonb AS binding) delivery
@@ -480,8 +480,9 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
       : res.status(409).json({ error: 'This submission was already received with different answers.' });
     return res.status(409).json({ error: 'This form changed while you were answering. Reload to use the current version.' });
   }
+  // Keep the first send in the request. The queue can pick it up if the request exits early.
+  if (saved.queued) await alerts.processQueue(saved.queued);
   res.json({ ok: true });
-  if (saved.queued) void alerts.processQueue();
 }));
 
 app.get(/^\/embed\/[^/]+$/, (_req, res) => {
