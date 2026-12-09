@@ -524,7 +524,7 @@ function mountRespondent(form,preview,embedded) {
       const last = nextFor(question, answers[activeId], questions.indexOf(question)) === null;
       const action = submitting ? 'Submitting…' : last ? 'Submit' : 'Next';
       content = `<div class="public-count">Question ${number}${variableLength ? '' : ` of ${total}`}</div>
-        ${number === 1 ? `<h1>${esc(form.title)}</h1>${form.description ? `<p class="desc">${esc(form.description)}</p>` : ''}` : ''}
+        ${number === 1 ? `<h1>${esc(form.title)}</h1>${form.description ? `<p class="desc">${esc(form.description)}</p>` : ''}` : `<h1 class="visually-hidden">${esc(form.title)}</h1>`}
         <h2 class="question-prompt" id="question-title" tabindex="-1">${esc(question.title || 'Question')}${question.required ? '<span class="required-mark" aria-hidden="true"> *</span>' : ''}</h2>
         ${answerControl(question, options)}
         <div class="public-error" id="answer-error" role="alert">${esc(errorMessage)}</div>

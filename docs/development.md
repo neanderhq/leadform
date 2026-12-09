@@ -74,3 +74,24 @@ result is reported as unconfirmed and is not automatically retried, including
 after restart. Provider acceptance and inbox delivery are distinct states.
 
 See the [SES API contract](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).
+
+## User interface
+
+Design path: **existing design** (Clone Lab user-interface-framework skill).
+Leadform is a Node.js/Express app with a hand-written browser client and
+`public/style.css`; it is not on the shadcn foundation and records no UI
+framework. Its main job is building forms and reviewing responses. Keep its
+current look, tokens and native controls unless a migration is requested.
+
+Quality rules applied to this design:
+
+- Text meets WCAG AA contrast; focus rings use the primary color (`#5366d8`).
+- App page titles are 24px; no text is under 12px; labels use sentence case.
+- Below 600px every control has a 44 by 44px touch area.
+- Every respondent step has one `h1` (the form title, visually hidden after
+  the first question).
+- Respondent pages keep their branded, larger form type; owners set those
+  colors per form.
+
+Migrating to stock shadcn/ui would mean adopting React and the shadcn
+foundation; treat that as a separate migration, not a polish change.

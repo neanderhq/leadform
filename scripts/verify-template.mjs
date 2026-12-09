@@ -34,7 +34,9 @@ const runtimeDatabase = new URL(databaseUrl);
 if (!localNode && process.platform === 'darwin' && ['localhost', '127.0.0.1'].includes(runtimeDatabase.hostname)) runtimeDatabase.hostname = 'host.docker.internal';
 const environment = { DATABASE_URL: runtimeDatabase.href, OWNER_PASSWORD: process.env.OWNER_PASSWORD, SESSION_SECRET: process.env.SESSION_SECRET, APP_ORIGIN: origin.origin };
 assert.ok(environment.OWNER_PASSWORD && environment.SESSION_SECRET);
-const writeRuntime = options => writeFile(bundle, Object.entries({ ...environment, ...options }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', { mode: 0o644 });
+const writeRuntime = options => writeFile(bundle, Object.entries({
+  ...environment, NEANDER_EMAIL_API_URL: 'https://unused-gateway.example.invalid', ...options,
+}).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', { mode: 0o644 });
 await writeRuntime();
 const db = new Client({ connectionString: databaseUrl });
 let browser;
