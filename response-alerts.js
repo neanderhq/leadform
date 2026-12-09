@@ -28,35 +28,48 @@ export function createResponseAlerts(pool, appOrigin, environment = process.env)
         // Unversioned jobs may already have attempted the original text-only payload.
         Content: { Simple: renderResponseAlert(appOrigin, message.form_id, message.format === brandedFormat) },
       }), { abortSignal: AbortSignal.timeout(5000) });
-      return reply.MessageId ? { state: 'accepted', id: reply.MessageId } : { state: 'unconfirmed' };
+      if (reply.MessageId) return { state: 'accepted', id: reply.MessageId };
+      console.warn('Leadform SES response did not include a message ID.');
+      return { state: 'unconfirmed' };
     } catch (error) {
       if (error.name === 'TooManyRequestsException') {
         return job.attempts < maxAttempts ? { state: 'queued', delay: 5 * 2 ** job.attempts } : { state: 'failed' };
       }
       const status = error.$metadata?.httpStatusCode;
       if ((status >= 400 && status < 500) || error.name === 'CredentialsProviderError') return { state: 'failed' };
+      const reason = error.name === 'AbortError' || error.name === 'TimeoutError'
+        ? 'request timed out'
+        : Number.isInteger(status) ? `HTTP ${status}` : 'no HTTP response';
+      console.warn(`Leadform SES acceptance could not be confirmed (${reason}).`);
       return { state: 'unconfirmed' };
     }
   }
 
-  async function processQueue() {
-    if (!available || running) return;
-    running = true;
+  async function processQueue(responseId = null) {
+    const batch = responseId === null;
+    if (!available || (batch && running)) return;
+    if (batch) running = true;
     try {
-      await pool.query(`
-        UPDATE response_alerts SET state=CASE WHEN state='sending' THEN 'unconfirmed' ELSE 'failed' END
-        WHERE (state='sending' AND available_at <= now())
-           OR (state='queued' AND created_at <= now() - interval '23 hours')
-      `);
+      if (batch) {
+        await pool.query(`
+          UPDATE response_alerts SET state=CASE WHEN state='sending' THEN 'unconfirmed' ELSE 'failed' END
+          WHERE (state='sending' AND available_at <= now())
+             OR (state='queued' AND created_at <= now() - interval '23 hours')
+        `);
+      }
 
-      for (let i = 0; i < 10; i++) {
+      const limit = batch ? 10 : 1;
+      for (let i = 0; i < limit; i++) {
         const { rows: [job] } = await pool.query(`
           WITH claimed AS (
             UPDATE response_alerts
             SET state='sending', attempts=attempts+1, available_at=now()+interval '30 seconds'
             WHERE response_id=(
               SELECT response_id FROM response_alerts
-              WHERE state='queued' AND available_at<=now()
+              WHERE state='queued' AND (
+                ($1::text IS NULL AND available_at<=now())
+                OR (response_id=$1 AND attempts=0)
+              )
               ORDER BY available_at, response_id
               FOR UPDATE SKIP LOCKED LIMIT 1
             )
@@ -64,7 +77,7 @@ export function createResponseAlerts(pool, appOrigin, environment = process.env)
           )
           SELECT claimed.*, w.alert_recipient, w.recipient_revision
           FROM claimed LEFT JOIN leadform_workspace w ON w.id=1
-        `);
+        `, [responseId]);
         if (!job) break;
         const result = await attempt(job);
         await pool.query(`
@@ -76,7 +89,7 @@ export function createResponseAlerts(pool, appOrigin, environment = process.env)
     } catch {
       console.error('Leadform response alert queue could not be processed.');
     } finally {
-      running = false;
+      if (batch) running = false;
     }
   }
 
