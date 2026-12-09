@@ -18,7 +18,7 @@ const appUrl = new URL(process.env.APP_ORIGIN);
 const appOrigin = appUrl.origin;
 const loopback = appUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(appUrl.hostname);
 const embedAncestors = loopback
-  ? 'https: http://localhost:* http://127.0.0.1:* http://[::1]:*'
+  ? 'https: http://localhost:* http://127.0.0.1:*'
   : 'https:';
 const pgPool = new Pool({ connectionString: process.env.DATABASE_URL });
 const postgresSql = sql => {
