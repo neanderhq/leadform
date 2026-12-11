@@ -43,7 +43,7 @@ function formatDate(value) { return new Intl.DateTimeFormat(undefined,{dateStyle
 function formatDateTime(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'}).format(new Date(value)); }
 function authBrand() { return '<div class="auth-brand"><img src="/leadform-logo.png" alt="" width="44" height="44">Leadform</div>'; }
 function authFooter() { return '<p class="auth-footer">Build forms. Collect responses. Export anytime.</p>'; }
-function header(actions='') { return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="32" height="32">Leadform</a><div class="top-actions">${actions}</div></header>`; }
+function header(actions='') { return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="28" height="28">Leadform</a><div class="top-actions">${actions}</div></header>`; }
 function showToast(message) { const node=document.createElement('div');node.className='toast';node.textContent=message;document.body.append(node);setTimeout(()=>node.remove(),2100); }
 
 async function route() {
