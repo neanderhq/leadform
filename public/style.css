@@ -378,3 +378,11 @@ select:disabled{opacity:.5;cursor:not-allowed}
 .editor-actions{flex-wrap:nowrap;flex-shrink:0}
 @media(min-width:901px){.editor-head{flex-direction:row;align-items:flex-start;justify-content:space-between}}
 @media(max-width:900px){.editor-head{flex-direction:column;align-items:stretch}.editor-actions{justify-content:flex-start;flex-wrap:wrap}}
+
+/* Full-width form layout: the page spans the window with generous side padding instead of a 700px column */
+.public-inner{width:100%;max-width:none;margin:0;padding:32px clamp(24px,6vw,96px) 56px}
+.public-content{max-width:none}
+.public-content .desc{max-width:72ch}
+.public-content .answer-input,.public-content input[type="text"],.public-content input[type="email"],.public-content input[type="number"]{max-width:none}
+@media(max-width:600px){.public-inner{padding:20px 20px 32px}}
+.embedded-form .public-inner{padding:24px 20px 32px}
