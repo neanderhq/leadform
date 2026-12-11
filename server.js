@@ -564,6 +564,9 @@ app.use((_req, res, next) => {
   next();
 });
 app.get('/vendor/purify.min.js', (_req, res) => res.sendFile('purify.min.js', { root: path.join(__dirname, 'node_modules/dompurify/dist') }));
+const interRoot = path.join(__dirname, 'node_modules/@fontsource-variable/inter');
+app.get('/vendor/inter/index.css', (_req, res) => res.sendFile('index.css', { root: interRoot }));
+app.use('/vendor/inter/files', express.static(path.join(interRoot, 'files'), { immutable: true, maxAge: '1y' }));
 app.use(express.static(publicRoot));
 app.get('/{*splat}', (_req, res) => res.sendFile('index.html', { root: publicRoot }));
 const port = Number(process.env.PORT) || 3000;
