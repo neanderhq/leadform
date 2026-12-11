@@ -290,6 +290,22 @@ function editorSnapshot() {
   const design={primary:document.querySelector('#primary-color')?.value||currentForm.design?.primary||defaults.primary,background:document.querySelector('#background-color')?.value||currentForm.design?.background||defaults.background,text:document.querySelector('#text-color')?.value||currentForm.design?.text||defaults.text,logo:document.querySelector('#logo-url')?.value??currentForm.design?.logo??''};
   return {...currentForm,title,description,questions,design};
 }
+// Leave preview for the page it was opened from: the editor tab that opened it when that tab is still
+// open, otherwise the page recorded when Preview was clicked, otherwise the form's editor.
+function exitPreview(formId) {
+  const editorPath = `/edit/${encodeURIComponent(formId)}`;
+  const saved = sessionStorage.getItem('leadform-preview-return') || '';
+  const returnPath = saved.startsWith('/') && !saved.startsWith('//') && !saved.startsWith('/preview/') ? saved : editorPath;
+  let opener = null;
+  try { opener = window.opener && !window.opener.closed && window.opener.location.origin === location.origin ? window.opener : null; } catch { opener = null; }
+  if (opener) {
+    opener.focus();
+    window.close();
+    setTimeout(() => { if (!window.closed) location.assign(returnPath); }, 200);
+    return;
+  }
+  location.assign(returnPath);
+}
 function publicationTone(form) {
   if (form.published_version === null) return 'draft';
   return form.published_version === form.draft_version ? 'live' : 'changes';
@@ -545,7 +561,7 @@ function renderEditor() {
   document.querySelectorAll('#form-title,#form-description,#primary-color,#background-color,#text-color').forEach(input=>input.addEventListener('input',markUnsaved));
   document.querySelector('#logo-url').addEventListener('input',()=>{markUnsaved();updateLogoPreview()});
   updateLogoPreview();
-  document.querySelector('#preview').onclick=()=>{const draft=getSnapshot();sessionStorage.setItem('leadform-preview',json(draft));window.open(`/preview/${draft.id}`,'_blank')};
+  document.querySelector('#preview').onclick=()=>{const draft=getSnapshot();sessionStorage.setItem('leadform-preview',json(draft));sessionStorage.setItem('leadform-preview-return',location.pathname+location.search);window.open(`/preview/${draft.id}`,'_blank')};
   embedButton.onclick = () => showEmbedSnippet(form.id, embedButton);
   copyButton.onclick = async () => {
     const link = `${location.origin}/f/${form.id}`;
@@ -747,11 +763,7 @@ function mountRespondent(form,preview,embedded) {
         <section class="public-content${stepDirection ? ` step-${stepDirection}` : ''}">${content}</section>
       </div></main>`);
     stepDirection = '';
-    app.querySelector('[data-exit-preview]')?.addEventListener('click', () => {
-      // Preview opens in its own tab from the editor; close it, or return to the editor if the tab was opened directly.
-      window.close();
-      setTimeout(() => { if (!window.closed) location.assign(`/edit/${encodeURIComponent(form.id)}`); }, 150);
-    });
+    app.querySelector('[data-exit-preview]')?.addEventListener('click', () => exitPreview(form.id));
     const progressBar = app.querySelector('.public-progress');
     requestAnimationFrame(() => { progressBar.style.width = `${progress}%`; });
     shownProgress = progress;
