@@ -48,7 +48,8 @@ app.use((_req, res, next) => {
   next();
 });
 app.set('trust proxy', 1);
-app.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false }));
+// Page shells, scripts, fonts and images are static; only API calls count toward the per-minute budget.
+app.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false, skip: req => !req.path.startsWith('/api/') }));
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', (_req, res, next) => {
   res.set('Cache-Control', 'no-store');

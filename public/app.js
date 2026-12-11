@@ -71,15 +71,12 @@ const ICONS = {
   user:'<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
 };
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
-let workspaceInitial = null;
+let workspaceInitial = localStorage.getItem('leadform-workspace-initial') ?? '';
 const avatarContent = () => workspaceInitial ? esc(workspaceInitial) : icon('user');
 function setWorkspaceInitial(name) {
   workspaceInitial = String(name ?? '').trim().charAt(0).toUpperCase();
+  localStorage.setItem('leadform-workspace-initial', workspaceInitial);
   document.querySelectorAll('[data-avatar]').forEach(node => { node.innerHTML = DOMPurify.sanitize(avatarContent()); });
-}
-async function loadWorkspaceInitial() {
-  if (workspaceInitial !== null) return;
-  try { setWorkspaceInitial((await api('/api/workspace')).name); } catch { /* Signed out or offline: keep the generic avatar. */ }
 }
 function formatDate(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(new Date(value)); }
 function formatDateTime(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'}).format(new Date(value)); }
@@ -96,12 +93,10 @@ async function route() {
   if (pathname.startsWith('/embed/')) return publicView(decodeURIComponent(pathname.slice(7)), false, true);
   if (pathname.startsWith('/f/')) return publicView(decodeURIComponent(pathname.slice(3)), false);
   if (pathname.startsWith('/preview/')) return publicView(decodeURIComponent(pathname.slice(9)), true);
-  if (pathname.startsWith('/responses/') || pathname.startsWith('/edit/')) loadWorkspaceInitial();
   if (pathname.startsWith('/responses/')) return responsesView(decodeURIComponent(pathname.slice(11)));
   if (pathname.startsWith('/edit/')) return editorView(decodeURIComponent(pathname.slice(6)));
   const state=await api('/api/session');
   if (!state.owner) return loginView(state);
-  loadWorkspaceInitial();
   if (pathname === '/workspace') return workspaceView();
   return dashboardView();
 }
@@ -181,6 +176,7 @@ async function workspaceView(initialState) {
   try {
     const initial = Boolean(initialState);
     const state = initialState ?? await api('/api/workspace');
+    setWorkspaceInitial(state.name);
     if (location.pathname !== (initial ? '/' : '/workspace')) return;
     const body = `
       <form id="workspace-form" class="${initial ? 'login-card' : 'panel workspace-panel'}" novalidate>
@@ -254,6 +250,7 @@ async function workspaceView(initialState) {
 async function dashboardView() {
   try {
     const [forms,workspace]=await Promise.all([api('/api/forms'),api('/api/workspace')]);
+    setWorkspaceInitial(workspace.name);
     if (!forms.length && !workspace.name && location.pathname === '/') return workspaceView(workspace);
     app.innerHTML=DOMPurify.sanitize(`<main class="shell">${header('/')}<section class="dashboard-head"><div><p class="eyebrow workspace-name">${esc(workspace.name ?? 'Workspace')}</p><h1 class="page-title">Your forms</h1><p class="intro muted">Create a form and gather the responses that matter.</p></div><button class="button primary" id="create">${icon('plus')}Create form</button></section>${forms.length?`<section class="form-list">${forms.map(form=>`<article class="form-card"><div><h2 class="form-title">${esc(form.title)}</h2><div class="form-meta">${form.response_count} ${form.response_count===1?'response':'responses'} · ${publicationLabel(form)} · Created ${formatDate(form.created_at)}</div></div><div class="row-actions"><button class="button small" data-response="${form.id}">${icon('inbox')}View responses</button><button class="button small" data-edit="${form.id}">${icon('pencil')}Edit</button><button class="button small ghost danger" data-delete="${form.id}">${icon('trash')}Delete</button></div></article>`).join('')}</section>`:`<section class="empty"><h2>No forms yet</h2><p>Create your first form to start collecting responses.</p><button class="button primary" id="create-empty">${icon('plus')}Create your first form</button></section>`}</main>`);
     const create=async()=>{try{const form=await api('/api/forms',{method:'POST',body:'{}'});go(`/edit/${form.id}`)}catch(error){showToast(error.message)}};
