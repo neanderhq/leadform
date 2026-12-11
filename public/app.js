@@ -464,6 +464,13 @@ function renderEditor() {
     try {
       await navigator.clipboard.writeText(link);
       showToast('Public link copied');
+      clearTimeout(copyButton.copiedTimer);
+      copyButton.innerHTML = DOMPurify.sanitize(icon('check'));
+      copyButton.classList.add('copied');
+      copyButton.copiedTimer = setTimeout(() => {
+        copyButton.innerHTML = DOMPurify.sanitize(icon('link'));
+        copyButton.classList.remove('copied');
+      }, 2000);
     } catch {
       window.prompt('Copy the public link', link);
     }

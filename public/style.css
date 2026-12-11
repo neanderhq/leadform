@@ -328,3 +328,7 @@ select:disabled{opacity:.5;cursor:not-allowed}
 .branch-row{margin:0;padding:4px 0}
 .branch-row label{font-size:13px;line-height:20px;color:var(--foreground)}
 @media(max-width:600px){select,.branch-row select{min-height:44px}}
+#copy-link .icon{animation:icon-swap .2s ease-out}
+#copy-link.copied{color:#16a34a}
+@keyframes icon-swap{from{opacity:0;transform:scale(.7)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){#copy-link .icon{animation:none}}
