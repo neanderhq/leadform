@@ -81,3 +81,4 @@
   .toggle,.alert-toggle{min-height:44px}
   .toggle::before,.alert-toggle::before{content:"";position:absolute;inset:0 0 0 -16px}
 }
+.wordmark{display:inline-flex;align-items:center;gap:10px}.wordmark-logo{width:32px;height:32px;flex-shrink:0}
