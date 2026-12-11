@@ -3,8 +3,9 @@ import { readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
+import { readPublisherLink } from './publisher-fixture.mjs';
 
-export async function verifyFirstUse({ browser, origin, ownerPassword, restart }) {
+export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPassword, restart }) {
   const captures = process.env.LEADFORM_TEST_CAPTURE_DIR;
   const recordings = process.env.LEADFORM_TEST_VIDEO_DIR;
   const workspace = 'Harbor Studio';
@@ -27,18 +28,27 @@ export async function verifyFirstUse({ browser, origin, ownerPassword, restart }
 
   try {
     await page.goto(origin);
-    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
-    await expect(page.getByText('First visit? Use the owner password assigned to this Neander app.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Set up Leadform' })).toBeVisible();
     await snap(page, 'first-use-desktop-entry');
     assert.equal((await external.request.get(origin + '/api/workspace')).status(), 401);
     assert.equal((await external.request.put(origin + '/api/workspace', { data: { name: 'Outside actor' } })).status(), 401);
-    const password = page.getByLabel('Password', { exact: true });
-    await password.fill('fictional-incorrect-owner-password');
-    await password.press('Enter');
-    await expect(page.getByRole('alert')).toHaveText('Incorrect username or password');
-    await expect(password).toBeFocused();
-    await password.fill(ownerPassword);
-    await password.press('Enter');
+    const email = page.getByLabel('Email address', { exact: true });
+    await email.fill('wrong-owner@example.test');
+    await page.getByRole('button', { name: 'Send sign-in link' }).click();
+    await expect(page.getByRole('status')).toContainText('receive a sign-in link');
+    assert.equal(await readPublisherLink('wrong-owner@example.test'), undefined);
+    await email.fill(ownerEmail);
+    await page.getByRole('button', { name: 'Send sign-in link' }).click();
+    await expect(page.getByRole('status')).toContainText('receive a sign-in link');
+    const code = (await readPublisherLink(ownerEmail))?.oobCode;
+    assert.ok(code);
+    await page.goto(origin + '/?oobCode=' + encodeURIComponent(code));
+    await email.fill('wrong-owner@example.test');
+    await page.getByLabel('Password', { exact: true }).fill(ownerPassword);
+    await page.getByRole('button', { name: 'Create owner account' }).click();
+    await expect(page.getByRole('alert')).toContainText('Use the email address you published with in Neander');
+    await email.fill(ownerEmail);
+    await page.getByRole('button', { name: 'Create owner account' }).click();
     await expect(page.getByRole('heading', { name: 'Set up your workspace' })).toBeVisible();
     await snap(page, 'first-use-desktop-setup');
     await page.setViewportSize({ width: 375, height: 812 });

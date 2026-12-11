@@ -4,12 +4,12 @@ import { writeFile } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
 
 const origin = new URL(process.env.NEANDER_CERTIFICATION_ORIGIN);
-const password = process.env.NEANDER_CERTIFICATION_OWNER_PASSWORD;
+const password = `Leadform-${randomUUID()}`;
 const inbox = process.env.NEANDER_CERTIFICATION_INBOX;
 const mailToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
 assert.equal(origin.href, `${origin.origin}/`);
 assert.equal(origin.protocol, 'https:');
-assert.ok(password && inbox && mailToken, 'Require the disposable owner credential and inbox');
+assert.ok(inbox && mailToken, 'Require the verified disposable publisher’s inbox');
 
 let cookie;
 let csrfToken;
@@ -40,7 +40,34 @@ assert.equal(await ready.text(), '');
 assert.equal(ready.headers.has('set-cookie'), false);
 await app('/api/forms', 401);
 ({ csrfToken } = await (await app('/api/session')).json());
-await app('/api/login', 200, 'POST', { username: 'admin', password });
+const seen = new Set((await mailbox('/messages'))['hydra:member'].map(message => message.id));
+await app('/api/owner/setup-link', 200, 'POST', { email: inbox });
+const deadline = Date.now() + 150_000;
+let code;
+while (!code && Date.now() < deadline) {
+  for (const listed of (await mailbox('/messages'))['hydra:member']) {
+    if (seen.has(listed.id)) continue;
+    const message = await mailbox(`/messages/${encodeURIComponent(listed.id)}`);
+    seen.add(listed.id);
+    if (!message.to.some(item => item.address === inbox)) continue;
+    for (const raw of message.text?.match(/https:\/\/[^\s<>]+/g) || []) {
+      const url = URL.parse(raw);
+      const link = url && URL.parse(url.searchParams.get('link') ?? raw);
+      const next = link && URL.parse(link.searchParams.get('continueUrl') ?? '');
+      if (next?.origin !== origin.origin || next.pathname !== '/') continue;
+      code = link.searchParams.get('oobCode');
+      if (code) break;
+    }
+    if (code) break;
+  }
+  if (!code) await pause(3_000);
+}
+assert.ok(code, 'The verified publisher receives the staging sign-in link');
+await app('/api/owner/setup', 200, 'POST', { email: inbox, password, code });
+({ csrfToken } = await (await app('/api/session')).json());
+await app('/api/logout', 200, 'POST', {});
+({ csrfToken } = await (await app('/api/session')).json());
+await app('/api/login', 200, 'POST', { username: inbox, password });
 const session = await (await app('/api/session')).json();
 assert.equal(session.owner, true);
 csrfToken = session.csrfToken;
@@ -110,6 +137,7 @@ try {
 }
 
 await writeFile(process.argv[2], JSON.stringify({
+  auth: { status: 'passed', reference: 'owner:verified-publisher' },
   database: { status: 'passed', reference: `response:${responseId}` },
   email: { status: 'passed', reference: `message:${messageId}` },
 }));

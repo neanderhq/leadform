@@ -9,9 +9,12 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { initializeSchema } from './db/schema.mjs';
 import { createResponseAlerts } from './response-alerts.js';
+import { AppError, sendPublisherLink, verifyPublisher } from './publisher.js';
+import { checkOwnerPassword, hashOwnerPassword } from './owner-auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-for (const name of ['DATABASE_URL', 'OWNER_PASSWORD', 'SESSION_SECRET', 'APP_ORIGIN']) {
+const publicRoot = path.join(__dirname, 'public');
+for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'APP_ORIGIN']) {
   if (!process.env[name]) throw new Error(`${name} is required`);
 }
 const appUrl = new URL(process.env.APP_ORIGIN);
@@ -41,6 +44,7 @@ app.get('/ready', (_req, res) => {
 });
 app.use((_req, res, next) => {
   if (!ready) return res.status(503).end();
+  res.set('Referrer-Policy', 'no-referrer');
   next();
 });
 app.set('trust proxy', 1);
@@ -69,6 +73,7 @@ const ownerOnly = (req, res, next) => {
   return ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? next() : protectMutation(req, res, next);
 };
 const loginLimit = rateLimit({ windowMs: 15 * 60_000, limit: 10, skipSuccessfulRequests: true, standardHeaders: 'draft-8', legacyHeaders: false });
+const publisherLinkLimit = rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false });
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const now = () => new Date().toISOString();
 const parseForm = ({ published_snapshot, alerts_recipient_revision: _recipientRevision, ...row }) => ({
@@ -79,26 +84,75 @@ const parseForm = ({ published_snapshot, alerts_recipient_revision: _recipientRe
   published_version: published_snapshot?.version ?? null
 });
 
-app.post('/api/login', protectMutation, loginLimit, (req, res) => {
-  const { username, password } = req.body || {};
-  const expectedUser = 'admin';
-  const expectedPassword = Buffer.from(process.env.OWNER_PASSWORD);
-  const suppliedPassword = typeof password === 'string' ? Buffer.from(password) : Buffer.alloc(0);
-  if (username !== expectedUser || suppliedPassword.length !== expectedPassword.length || !crypto.timingSafeEqual(suppliedPassword, expectedPassword)) return res.status(401).json({ error: 'Incorrect username or password' });
+function ownerSession(req, res) {
   req.session.regenerate(error => {
     if (error) return res.status(500).json({ error: 'Unable to create owner session' });
     req.session.owner = true;
     req.session.save(saveError => saveError ? res.status(500).json({ error: 'Unable to create owner session' }) : res.json({ ok: true }));
   });
-});
+}
+async function readOwner() {
+  return db.get('SELECT email,password_hash FROM leadform_owner WHERE id=1');
+}
+const normalizeAddress = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+app.post('/api/login', protectMutation, loginLimit, asyncRoute(async (req, res) => {
+  const { username, password } = req.body || {};
+  const owner = await readOwner();
+  const matches = await checkOwnerPassword(password, owner?.password_hash);
+  if (!owner || !matches || normalizeAddress(username) !== (owner.email ?? 'admin')) {
+    return res.status(401).json({ error: 'Incorrect username or password' });
+  }
+  ownerSession(req, res);
+}));
+
+function publisherAction(handler) {
+  return asyncRoute(async (req, res) => {
+    try { await handler(req, res); }
+    catch (error) {
+      if (error instanceof AppError) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
+  });
+}
+
+app.post('/api/owner/setup-link', protectMutation, publisherLinkLimit, publisherAction(async (req, res) => {
+  const email = normalizeAddress(req.body?.email);
+  if (!validRecipient(email)) throw new AppError('Enter a valid email address.', 400);
+  if (await readOwner()) throw new AppError('This workspace already has an owner. Sign in to continue.', 409);
+  await sendPublisherLink(email, appOrigin);
+  res.json({ message: 'If this is the publisher’s email, you’ll receive a sign-in link.' });
+}));
+
+app.post('/api/owner/setup', protectMutation, loginLimit, publisherAction(async (req, res) => {
+  const { password, code } = req.body || {};
+  const email = normalizeAddress(req.body?.email);
+  if (!validRecipient(email)) throw new AppError('Enter a valid email address.', 400);
+  if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
+    throw new AppError('Choose a password of 12 to 128 characters.', 400);
+  }
+  if (typeof code !== 'string' || !code || code.length > 2048) throw new AppError('Open the sign-in link sent to your email.', 401);
+  await updateWorkspaceSettings(async client => {
+    if ((await client.query('SELECT 1 FROM leadform_owner WHERE id=1')).rowCount) {
+      throw new AppError('This workspace already has an owner. Sign in to continue.', 409);
+    }
+    const uid = await verifyPublisher(email, code);
+    await client.query(
+      'INSERT INTO leadform_owner(id,email,managed_uid,password_hash) VALUES(1,$1,$2,$3)',
+      [email, uid, await hashOwnerPassword(password)],
+    );
+  });
+  ownerSession(req, res);
+}));
 app.post('/api/logout', ownerOnly, (req, res) => req.session.destroy(() => {
   res.clearCookie('leadform.sid', { httpOnly: true, sameSite: 'lax', secure: req.secure });
   res.json({ ok: true });
 }));
-app.get('/api/session', (req, res) => {
+app.get('/api/session', asyncRoute(async (req, res) => {
+  const owner = await readOwner();
   req.session.csrfToken ||= crypto.randomBytes(32).toString('hex');
-  res.json({ owner: Boolean(req.session.owner), showDefaults: false, csrfToken: req.session.csrfToken });
-});
+  res.json({ owner: Boolean(req.session.owner), ownerReady: Boolean(owner), legacyOwner: owner?.email === null,
+    showDefaults: false, csrfToken: req.session.csrfToken });
+}));
 
 async function updateWorkspaceSettings(work) {
   const client = await pgPool.connect();
@@ -114,6 +168,21 @@ async function updateWorkspaceSettings(work) {
   } finally {
     client.release();
   }
+}
+
+async function adoptLegacyOwner(password) {
+  if (!password) return;
+  await updateWorkspaceSettings(async client => {
+    const existing = await client.query('SELECT 1 FROM leadform_owner WHERE id=1');
+    if (existing.rowCount) return;
+    const legacyUse = await client.query(`
+      SELECT 1 WHERE EXISTS (SELECT 1 FROM leadform_workspace)
+        OR EXISTS (SELECT 1 FROM leadform_sessions WHERE sess->>'owner'='true')
+        OR EXISTS (SELECT 1 FROM forms WHERE id NOT LIKE 'sample-%' OR updated_at<>created_at)
+    `);
+    if (!legacyUse.rowCount) return;
+    await client.query('INSERT INTO leadform_owner(id,password_hash) VALUES(1,$1)', [await hashOwnerPassword(password)]);
+  });
 }
 
 async function adoptLegacyAlertRecipient(recipient) {
@@ -487,19 +556,20 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
 
 app.get(/^\/embed\/[^/]+$/, (_req, res) => {
   res.set('Content-Security-Policy', `frame-ancestors ${embedAncestors}`);
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  res.sendFile('index.html', { root: publicRoot });
 });
 app.use((_req, res, next) => {
   res.set('Content-Security-Policy', "frame-ancestors 'none'");
   res.set('X-Frame-Options', 'DENY');
   next();
 });
-app.get('/vendor/purify.min.js', (_req, res) => res.sendFile(path.join(__dirname, 'node_modules/dompurify/dist/purify.min.js')));
-app.use(express.static(path.join(__dirname, 'public')));
-app.get('/{*splat}', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('/vendor/purify.min.js', (_req, res) => res.sendFile('purify.min.js', { root: path.join(__dirname, 'node_modules/dompurify/dist') }));
+app.use(express.static(publicRoot));
+app.get('/{*splat}', (_req, res) => res.sendFile('index.html', { root: publicRoot }));
 const port = Number(process.env.PORT) || 3000;
 app.listen(port, '0.0.0.0');
 await initializeSchema(pgPool);
+await adoptLegacyOwner(process.env.OWNER_PASSWORD);
 await adoptLegacyAlertRecipient(process.env.LEADFORM_ALERT_TO?.trim());
 ready = true;
 console.log(`Leadform listening on http://localhost:${port}`);

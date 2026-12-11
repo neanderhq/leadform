@@ -17,7 +17,7 @@ secrets:
 x-neander:
   contract_version: 2
   managed_services:
-    app: [email]
+    app: [auth, email]
   ingress:
     service: app
     port: 8080
@@ -37,10 +37,15 @@ x-neander:
       binding: public_origin
     - service: app
       name: OWNER_PASSWORD
-      required: true
+      required: false
       source: generated
       provider: null
       generator: opaque-random
+    - service: app
+      name: NEANDER_AUTH_FIRST_PUBLISHER_URL
+      required: false
+      source: provisioned
+      provider: IdentityPlatform
     - service: app
       name: SESSION_SECRET
       required: true

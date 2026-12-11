@@ -39,8 +39,7 @@ freelancer negotiations belong outside source repositories.
 
 ## Workspace setup
 
-From the home page, the owner signs in with the instance's assigned
-`OWNER_PASSWORD`. An empty workspace asks for a name. Existing forms keep their
+On a published app’s home page, the owner enters the email they used to publish in Neander. The sign-in link confirms the email before the owner chooses a password. The first workspace asks for a name. Existing owner passwords are migrated into the workspace database. Existing forms keep their
 drafts, responses and publication state during the upgrade. The owner can
 name an existing workspace from Workspace settings. Respondents open a link or
 embed without an owner session.
