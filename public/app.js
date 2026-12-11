@@ -294,10 +294,93 @@ function publicationLabel(form) {
   if (form.published_version === null) return 'Draft only';
   return form.published_version === form.draft_version ? 'Published' : 'Published · Draft changes';
 }
+const COLOR_PRESETS = ['#171717', '#525252', '#a3a3a3', '#e5e5e5', '#f5f5f5', '#ffffff', '#dc2626', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed', '#db2777'];
+const normalizeHex = value => {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(value).trim());
+  return match ? `#${match[1].toLowerCase()}` : null;
+};
+const hexToHsv = hex => {
+  const [r, g, b] = [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const delta = max - Math.min(r, g, b);
+  let h = 0;
+  if (delta) h = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+  return { h: (h * 60 + 360) % 360, s: max ? delta / max : 0, v: max };
+};
+const hsvToHex = ({ h, s, v }) => {
+  const channel = n => {
+    const k = (n + h / 60) % 6;
+    return Math.round((v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255).toString(16).padStart(2, '0');
+  };
+  return `#${channel(5)}${channel(3)}${channel(1)}`;
+};
+function colorField(id, label, value) {
+  const hex = normalizeHex(value) ?? '#000000';
+  return `<label for="${id}-hex">${esc(label)}</label><div class="color-field popover-wrap"><button type="button" class="color-swatch" style="--swatch:${hex}" aria-label="Choose ${esc(label.toLowerCase())}" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle></button><div class="popover color-popover" role="dialog" aria-label="${esc(label)}" data-popover-panel data-color-picker="${id}" hidden></div><input class="control color-hex" id="${id}-hex" value="${hex}" maxlength="7" spellcheck="false" autocomplete="off"><input type="hidden" id="${id}" value="${hex}"></div>`;
+}
+function mountColorPickers(root) {
+  for (const panel of root.querySelectorAll('[data-color-picker]')) {
+    const store = root.querySelector(`#${panel.dataset.colorPicker}`);
+    const text = root.querySelector(`#${panel.dataset.colorPicker}-hex`);
+    const swatch = panel.previousElementSibling;
+    let hsv = hexToHsv(store.value);
+    panel.innerHTML = DOMPurify.sanitize(`<div class="color-area" tabindex="0" role="slider" aria-label="Saturation and brightness" aria-valuemin="0" aria-valuemax="100"><span class="color-area-handle"></span></div><input class="hue-slider" type="range" min="0" max="359" aria-label="Hue"><div class="color-presets">${COLOR_PRESETS.map(color => `<button type="button" class="color-preset" style="--swatch:${color}" data-preset="${color}" aria-label="${color}"></button>`).join('')}</div>`);
+    const area = panel.querySelector('.color-area');
+    const handle = panel.querySelector('.color-area-handle');
+    const hue = panel.querySelector('.hue-slider');
+    const paint = () => {
+      const hex = hsvToHex(hsv);
+      area.style.setProperty('--hue', `hsl(${Math.round(hsv.h)} 100% 50%)`);
+      handle.style.left = `${hsv.s * 100}%`;
+      handle.style.top = `${(1 - hsv.v) * 100}%`;
+      handle.style.setProperty('--swatch', hex);
+      area.setAttribute('aria-valuenow', String(Math.round(hsv.v * 100)));
+      area.setAttribute('aria-valuetext', hex);
+      hue.value = String(Math.round(hsv.h));
+      swatch.style.setProperty('--swatch', hex);
+      panel.querySelectorAll('[data-preset]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.preset === hex)));
+      return hex;
+    };
+    const commit = (fromText = false) => {
+      const hex = paint();
+      if (!fromText) text.value = hex;
+      if (store.value === hex) return;
+      store.value = hex;
+      store.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const pick = event => {
+      const box = area.getBoundingClientRect();
+      hsv = { ...hsv, s: Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)), v: 1 - Math.min(1, Math.max(0, (event.clientY - box.top) / box.height)) };
+      commit();
+    };
+    area.addEventListener('pointerdown', event => { area.setPointerCapture(event.pointerId); pick(event); });
+    area.addEventListener('pointermove', event => { if (area.hasPointerCapture(event.pointerId)) pick(event); });
+    area.addEventListener('keydown', event => {
+      const step = event.shiftKey ? 0.1 : 0.02;
+      const moves = { ArrowLeft: ['s', -step], ArrowRight: ['s', step], ArrowUp: ['v', step], ArrowDown: ['v', -step] }[event.key];
+      if (!moves) return;
+      event.preventDefault();
+      hsv = { ...hsv, [moves[0]]: Math.min(1, Math.max(0, hsv[moves[0]] + moves[1])) };
+      commit();
+    });
+    hue.addEventListener('input', () => { hsv = { ...hsv, h: Number(hue.value) }; commit(); });
+    panel.addEventListener('click', event => {
+      const preset = event.target.closest('[data-preset]');
+      if (preset) { hsv = hexToHsv(preset.dataset.preset); commit(); }
+    });
+    text.addEventListener('input', () => {
+      const hex = normalizeHex(text.value);
+      if (hex) { hsv = hexToHsv(hex); commit(true); }
+    });
+    text.addEventListener('blur', () => { text.value = store.value; });
+    paint();
+  }
+}
 function renderEditor() {
   const form=currentForm;form.design={...defaults,...form.design};form.questions ||= [];
   editorDirty=false;
-  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell">${header('/')}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav="/">${icon('arrowLeft')}Your forms</a><span aria-hidden="true">/</span><span aria-current="page">Edit form</span></nav><header class="editor-head"><div class="editor-heading"><div class="title-row"><h1 class="editor-title">Edit form</h1><span id="publication-state" class="status-pill">${publicationLabel(form)}</span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p></div><div class="editor-actions"><span id="save-state" class="save-state" role="status"></span><div class="button-group" role="group" aria-label="Share"><button class="button icon-button" id="preview" aria-label="Preview" title="Preview">${icon('eye')}</button><button class="button icon-button" id="copy-link" aria-label="Copy link" title="Copy link">${icon('link')}</button><button class="button icon-button" id="embed-form" aria-label="Embed on website" title="Embed on website">${icon('code')}</button></div><button class="button" id="save">${icon('save')}Save draft</button><button class="button primary" id="publish">${icon('send')}<span data-label>Publish</span></button></div></header><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">${icon('plus')}Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row"><label for="primary-color">Primary color</label><input type="color" id="primary-color" value="${esc(form.design.primary)}"></div><div class="color-row"><label for="background-color">Background</label><input type="color" id="background-color" value="${esc(form.design.background)}"></div><div class="color-row"><label for="text-color">Text color</label><input type="color" id="text-color" value="${esc(form.design.text)}"></div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><div class="input-icon">${icon('image')}<input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"></div><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty"></span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
+  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell">${header('/')}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav="/">${icon('arrowLeft')}Your forms</a><span aria-hidden="true">/</span><span aria-current="page">Edit form</span></nav><header class="editor-head"><div class="editor-heading"><div class="title-row"><h1 class="editor-title">Edit form</h1><span id="publication-state" class="status-pill">${publicationLabel(form)}</span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p></div><div class="editor-actions"><span id="save-state" class="save-state" role="status"></span><div class="button-group" role="group" aria-label="Share"><button class="button icon-button" id="preview" aria-label="Preview" title="Preview">${icon('eye')}</button><button class="button icon-button" id="copy-link" aria-label="Copy link" title="Copy link">${icon('link')}</button><button class="button icon-button" id="embed-form" aria-label="Embed on website" title="Embed on website">${icon('code')}</button></div><button class="button" id="save">${icon('save')}Save draft</button><button class="button primary" id="publish">${icon('send')}<span data-label>Publish</span></button></div></header><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">${icon('plus')}Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row">${colorField('primary-color', 'Primary color', form.design.primary)}</div><div class="color-row">${colorField('background-color', 'Background', form.design.background)}</div><div class="color-row">${colorField('text-color', 'Text color', form.design.text)}</div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><div class="input-icon">${icon('image')}<input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"></div><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty"></span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
+  mountColorPickers(app);
   const getSnapshot=()=>editorSnapshot();
   const saveState = document.querySelector('#save-state');
   const saveButton = document.querySelector('#save');
@@ -511,6 +594,15 @@ function showEmbedSnippet(id, trigger) {
     notice.hidden = false;
   };
   dialog.querySelector('#close-embed').onclick = () => dialog.close();
+  // A click on the dimmed overlay lands on the dialog element itself, outside its box: close it.
+  // Only when the press also started outside, so selecting text and releasing on the overlay keeps it open.
+  const outside = event => {
+    const box = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+  };
+  let pressedOutside = false;
+  dialog.addEventListener('pointerdown', event => { pressedOutside = outside(event); });
+  dialog.addEventListener('click', event => { if (pressedOutside && outside(event)) dialog.close(); });
   dialog.addEventListener('close', () => {
     dialog.remove();
     trigger.focus();
