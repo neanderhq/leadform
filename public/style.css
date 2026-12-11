@@ -372,3 +372,9 @@ select:disabled{opacity:.5;cursor:not-allowed}
 .preview-exit:hover{background:rgb(255 255 255 / .1)}
 .preview-exit:focus-visible{outline:2px solid #fafafa;outline-offset:2px}
 @media(max-width:600px){.preview-banner{padding:6px 12px}.preview-banner-text span{display:none}}
+
+/* Editor header: actions stay on one row beside the title; they move under it only when there's no room */
+.editor-heading{flex:1 1 auto;min-width:0}
+.editor-actions{flex-wrap:nowrap;flex-shrink:0}
+@media(min-width:901px){.editor-head{flex-direction:row;align-items:flex-start;justify-content:space-between}}
+@media(max-width:900px){.editor-head{flex-direction:column;align-items:stretch}.editor-actions{justify-content:flex-start;flex-wrap:wrap}}
