@@ -1,7 +1,7 @@
 import { validEmail } from './validation.js';
 const app = document.querySelector('#app');
 const questionTypes = [['short','Short text'],['email','Email'],['number','Number'],['multiple','Multiple choice'],['yesno','Yes / No'],['rating','Rating (1–5)']];
-const defaults = { primary:'#5366d8', background:'#f7f7f5', text:'#202124', logo:'' };
+const defaults = { primary: '#171717', background: '#ffffff', text: '#171717', logo:'' };
 let currentForm = null;
 let editorDirty = false;
 let currentRoute = location.pathname;
@@ -39,11 +39,53 @@ window.addEventListener('beforeunload', event => {
   event.preventDefault();
   event.returnValue = '';
 });
+const ICONS = {
+  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+  pencil:'<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  trash:'<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  inbox:'<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  eye:'<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  code:'<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  save:'<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  send:'<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  filter:'<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
+  search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  bell:'<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  image:'<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  copy:'<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c2 0 2 .9 2 2"/>',
+  refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  settings:'<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  logOut:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+  forms:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  arrowLeft:'<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  arrowRight:'<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  arrowUp:'<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  arrowDown:'<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+  chevronLeft:'<path d="m15 18-6-6 6-6"/>',
+  chevronRight:'<path d="m9 18 6-6-6-6"/>',
+  chevronDown:'<path d="m6 9 6 6 6-6"/>',
+  user:'<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+};
+const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
+let workspaceInitial = localStorage.getItem('leadform-workspace-initial') ?? '';
+const avatarContent = () => workspaceInitial ? esc(workspaceInitial) : icon('user');
+function setWorkspaceInitial(name) {
+  workspaceInitial = String(name ?? '').trim().charAt(0).toUpperCase();
+  localStorage.setItem('leadform-workspace-initial', workspaceInitial);
+  document.querySelectorAll('[data-avatar]').forEach(node => { node.innerHTML = DOMPurify.sanitize(avatarContent()); });
+}
 function formatDate(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(new Date(value)); }
 function formatDateTime(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'}).format(new Date(value)); }
 function authBrand() { return '<div class="auth-brand"><img src="/leadform-logo.png" alt="" width="44" height="44">Leadform</div>'; }
 function authFooter() { return '<p class="auth-footer">Build forms. Collect responses. Export anytime.</p>'; }
-function header(actions='') { return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="28" height="28">Leadform</a><div class="top-actions">${actions}</div></header>`; }
+function header(active='/') {
+  const current = href => active === href ? ' active" aria-current="page' : '';
+  return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="28" height="28">Leadform</a><nav class="top-actions" aria-label="Main"><a class="button ghost${current('/')}" href="/" data-nav="/">${icon('forms')}Your forms</a><div class="popover-wrap"><button class="avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu" data-popover-toggle><span class="avatar" data-avatar>${avatarContent()}</span>${icon('chevronDown')}</button><div class="popover menu" role="menu" aria-label="Account" data-popover-panel hidden><a class="menu-item${current('/workspace')}" role="menuitem" href="/workspace" data-nav="/workspace">${icon('settings')}Workspace settings</a><div class="menu-separator" role="separator"></div><button class="menu-item" role="menuitem" type="button" data-logout>${icon('logOut')}Sign out</button></div></div></nav></header>`;
+}
 function showToast(message) { const node=document.createElement('div');node.className='toast';node.textContent=message;document.body.append(node);setTimeout(()=>node.remove(),2100); }
 
 async function route() {
@@ -134,13 +176,14 @@ async function workspaceView(initialState) {
   try {
     const initial = Boolean(initialState);
     const state = initialState ?? await api('/api/workspace');
+    setWorkspaceInitial(state.name);
     if (location.pathname !== (initial ? '/' : '/workspace')) return;
     const body = `
       <form id="workspace-form" class="${initial ? 'login-card' : 'panel workspace-panel'}" novalidate>
         ${initial ? '<h1>Set up your workspace</h1><p>Name the workspace where you’ll manage your forms and responses.</p>' : ''}
         <div class="field">
           <label for="workspace-name">Workspace name</label>
-          <input class="control" id="workspace-name" required maxlength="80" autocomplete="organization" value="${esc(state.name ?? '')}">
+          <input class="control" id="workspace-name" required maxlength="80" autocomplete="organization" placeholder="Your team or company name" value="${esc(state.name ?? '')}">
         </div>
         ${initial ? '' : `<div class="field">
           <label for="alert-recipient">Response alert email (optional)</label>
@@ -149,12 +192,12 @@ async function workspaceView(initialState) {
         </div>`}
         <p class="error workspace-message" id="workspace-error" role="alert"></p>
         <p class="workspace-message" id="workspace-status" role="status"></p>
-        <button class="button primary" type="submit">${initial ? 'Create workspace' : 'Save settings'}</button>
+        <button class="button primary" type="submit">${initial ? 'Create workspace' : `${icon('check')}Save settings`}</button>
         ${initial ? '<button class="button ghost" id="setup-sign-out" type="button">Sign out</button>' : ''}
       </form>`;
     app.innerHTML = DOMPurify.sanitize(initial
       ? `<main class="login-wrap">${authBrand()}${body}${authFooter()}</main>`
-      : `<main class="shell">${header('<a class="button" href="/" data-nav="/">Your forms</a>')}<h1 class="page-title">Workspace settings</h1>${body}</main>`);
+      : `<main class="shell">${header('/workspace')}<h1 class="page-title">Workspace settings</h1>${body}</main>`);
     const form = document.querySelector('#workspace-form');
     const button = form.querySelector('[type=submit]');
     const name = form.querySelector('#workspace-name');
@@ -179,6 +222,7 @@ async function workspaceView(initialState) {
           document.querySelector('#create-empty')?.focus();
         } else {
           status.textContent = 'Workspace settings saved.';
+          setWorkspaceInitial(name.value);
           button.disabled = false;
           button.focus();
         }
@@ -206,9 +250,9 @@ async function workspaceView(initialState) {
 async function dashboardView() {
   try {
     const [forms,workspace]=await Promise.all([api('/api/forms'),api('/api/workspace')]);
+    setWorkspaceInitial(workspace.name);
     if (!forms.length && !workspace.name && location.pathname === '/') return workspaceView(workspace);
-    app.innerHTML=DOMPurify.sanitize(`<main class="shell">${header('<a class="button ghost" href="/workspace" data-nav="/workspace">Workspace settings</a><button class="button ghost" id="logout">Sign out</button>')}<section class="dashboard-head"><div><p class="eyebrow workspace-name">${esc(workspace.name ?? 'Workspace')}</p><h1 class="page-title">Your forms</h1><p class="intro muted">Create a form and gather the responses that matter.</p></div><button class="button primary" id="create">＋ Create form</button></section>${forms.length?`<section class="form-list">${forms.map(form=>`<article class="form-card"><div><h2 class="form-title">${esc(form.title)}</h2><div class="form-meta">${form.response_count} ${form.response_count===1?'response':'responses'} · ${publicationLabel(form)} · Created ${formatDate(form.created_at)}</div></div><div class="row-actions"><button class="button small" data-response="${form.id}">View responses</button><button class="button small" data-edit="${form.id}">Edit</button><button class="button small danger" data-delete="${form.id}">Delete</button></div></article>`).join('')}</section>`:`<section class="empty"><h2>No forms yet</h2><p>Create your first form to start collecting responses.</p><button class="button primary" id="create-empty">Create your first form</button></section>`}</main>`);
-    document.querySelector('#logout').onclick=async()=>{await api('/api/logout',{method:'POST'});go('/')};
+    app.innerHTML=DOMPurify.sanitize(`<main class="shell">${header('/')}<section class="dashboard-head"><div><p class="eyebrow workspace-name">${esc(workspace.name ?? 'Workspace')}</p><h1 class="page-title">Your forms</h1><p class="intro muted">Create a form and gather the responses that matter.</p></div><button class="button primary" id="create">${icon('plus')}Create form</button></section>${forms.length?`<section class="form-list">${forms.map(form=>`<article class="form-card"><div><h2 class="form-title">${esc(form.title)}</h2><div class="form-meta">${form.response_count} ${form.response_count===1?'response':'responses'} · ${publicationLabel(form)} · Created ${formatDate(form.created_at)}</div></div><div class="row-actions"><button class="button small" data-response="${form.id}">${icon('inbox')}View responses</button><button class="button small" data-edit="${form.id}">${icon('pencil')}Edit</button><button class="button small ghost danger" data-delete="${form.id}">${icon('trash')}Delete</button></div></article>`).join('')}</section>`:`<section class="empty"><h2>No forms yet</h2><p>Create your first form to start collecting responses.</p><button class="button primary" id="create-empty">${icon('plus')}Create your first form</button></section>`}</main>`);
     const create=async()=>{try{const form=await api('/api/forms',{method:'POST',body:'{}'});go(`/edit/${form.id}`)}catch(error){showToast(error.message)}};
     document.querySelector('#create').onclick=create;document.querySelector('#create-empty')?.addEventListener('click',create);
     document.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>go(`/edit/${button.dataset.edit}`));
@@ -225,13 +269,13 @@ function questionTemplate(question,index,questions) {
     const choices=question.type==='multiple'?(question.options||[]):['Yes','No'];
     branching=`<div class="branch-box"><p class="label">Branching</p>${choices.map(choice=>`<div class="branch-row"><label>${esc(choice)}</label><select data-rule="${esc(choice)}" aria-label="If ${esc(choice)}, go to">${select(question.rules?.[choice]??'default',true)}</select></div>`).join('')}<div class="branch-row"><label>Default / all other answers</label><select data-default-next aria-label="Default next step">${select(question.defaultNext)}</select></div></div>`;
   }
-  return `<article class="question-card" data-question="${esc(question.id)}"><div class="question-top"><span class="question-index">${String(index+1).padStart(2,'0')}</span><input class="control" data-qtitle value="${esc(question.title)}" aria-label="Question ${index+1} text" placeholder="Write your question"><div class="question-tools"><button type="button" data-up aria-label="Move question up" ${index===0?'disabled':''}>↑</button><button type="button" data-down aria-label="Move question down" ${index===questions.length-1?'disabled':''}>↓</button><button type="button" data-remove aria-label="Delete question">×</button></div></div><div class="question-error" data-question-error role="alert"></div><div class="two-col"><label class="field"><span class="label">Question type</span><select class="control" data-type>${types}</select></label><label class="toggle"><input type="checkbox" data-required ${question.required?'checked':''}> Required</label></div>${question.type==='multiple'?`<div class="option-list">${(question.options||[]).map((option,i)=>`<div class="option-row"><input class="control" data-option="${i}" value="${esc(option)}" aria-label="Choice ${i+1}"><button type="button" class="button small" data-remove-option="${i}" aria-label="Remove choice">×</button></div>`).join('')}</div><button type="button" class="button small" data-add-option>＋ Add option</button>`:''}${branching}</article>`;
+  return `<article class="question-card" data-question="${esc(question.id)}"><div class="question-top"><span class="question-index">Question ${index+1}</span><div class="question-tools"><button type="button" data-up aria-label="Move question up" title="Move up" ${index===0?'disabled':''}>${icon('arrowUp')}</button><button type="button" data-down aria-label="Move question down" title="Move down" ${index===questions.length-1?'disabled':''}>${icon('arrowDown')}</button><button type="button" data-remove aria-label="Delete question" title="Delete question">${icon('trash')}</button></div></div><input class="control question-title-input" data-qtitle value="${esc(question.title)}" aria-label="Question ${index+1} text" placeholder="Write your question"><div class="question-error" data-question-error role="alert"></div><div class="two-col"><label class="field"><span class="label">Question type</span><select class="control" data-type>${types}</select></label><label class="toggle"><input type="checkbox" data-required ${question.required?'checked':''}> Required</label></div>${question.type==='multiple'?`<div class="option-list">${(question.options||[]).map((option,i)=>`<div class="option-row"><input class="control" data-option="${i}" value="${esc(option)}" aria-label="Choice ${i+1}"><button type="button" class="button small" data-remove-option="${i}" aria-label="Remove choice">${icon('x')}</button></div>`).join('')}</div><button type="button" class="button small" data-add-option>${icon('plus')}Add option</button>`:''}${branching}</article>`;
 }
 async function editorView(id) {
   try {
     currentForm=await api(`/api/forms/${id}`);
     renderEditor();
-  } catch(error) { if(error.status===401)return loginView(false);app.innerHTML=DOMPurify.sanitize(`<main class="shell"><button class="button" data-nav="/">← Dashboard</button><p class="error">${esc(error.message)}</p></main>`); }
+  } catch(error) { if(error.status===401)return loginView(false);app.innerHTML=DOMPurify.sanitize(`<main class="shell"><button class="button" data-nav="/">${icon('arrowLeft')}Dashboard</button><p class="error">${esc(error.message)}</p></main>`); }
 }
 function editorSnapshot() {
   const title=document.querySelector('#form-title')?.value??currentForm.title;
@@ -246,14 +290,117 @@ function editorSnapshot() {
   const design={primary:document.querySelector('#primary-color')?.value||currentForm.design?.primary||defaults.primary,background:document.querySelector('#background-color')?.value||currentForm.design?.background||defaults.background,text:document.querySelector('#text-color')?.value||currentForm.design?.text||defaults.text,logo:document.querySelector('#logo-url')?.value??currentForm.design?.logo??''};
   return {...currentForm,title,description,questions,design};
 }
+// Leave preview for the page it was opened from: the editor tab that opened it when that tab is still
+// open, otherwise the page recorded when Preview was clicked, otherwise the form's editor.
+function exitPreview(formId) {
+  const editorPath = `/edit/${encodeURIComponent(formId)}`;
+  const saved = sessionStorage.getItem('leadform-preview-return') || '';
+  const returnPath = saved.startsWith('/') && !saved.startsWith('//') && !saved.startsWith('/preview/') ? saved : editorPath;
+  let opener = null;
+  try { opener = window.opener && !window.opener.closed && window.opener.location.origin === location.origin ? window.opener : null; } catch { opener = null; }
+  if (opener) {
+    opener.focus();
+    window.close();
+    setTimeout(() => { if (!window.closed) location.assign(returnPath); }, 200);
+    return;
+  }
+  location.assign(returnPath);
+}
+function publicationTone(form) {
+  if (form.published_version === null) return 'draft';
+  return form.published_version === form.draft_version ? 'live' : 'changes';
+}
 function publicationLabel(form) {
   if (form.published_version === null) return 'Draft only';
   return form.published_version === form.draft_version ? 'Published' : 'Published · Draft changes';
 }
+const COLOR_PRESETS = ['#171717', '#525252', '#a3a3a3', '#e5e5e5', '#f5f5f5', '#ffffff', '#dc2626', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed', '#db2777'];
+const normalizeHex = value => {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(value).trim());
+  return match ? `#${match[1].toLowerCase()}` : null;
+};
+const hexToHsv = hex => {
+  const [r, g, b] = [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const delta = max - Math.min(r, g, b);
+  let h = 0;
+  if (delta) h = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+  return { h: (h * 60 + 360) % 360, s: max ? delta / max : 0, v: max };
+};
+const hsvToHex = ({ h, s, v }) => {
+  const channel = n => {
+    const k = (n + h / 60) % 6;
+    return Math.round((v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255).toString(16).padStart(2, '0');
+  };
+  return `#${channel(5)}${channel(3)}${channel(1)}`;
+};
+function colorField(id, label, value) {
+  const hex = normalizeHex(value) ?? '#000000';
+  return `<label for="${id}-hex">${esc(label)}</label><div class="color-field popover-wrap"><button type="button" class="color-swatch" style="--swatch:${hex}" aria-label="Choose ${esc(label.toLowerCase())}" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle></button><div class="popover color-popover" role="dialog" aria-label="${esc(label)}" data-popover-panel data-color-picker="${id}" hidden></div><input class="control color-hex" id="${id}-hex" value="${hex}" maxlength="7" spellcheck="false" autocomplete="off"><input type="hidden" id="${id}" value="${hex}"></div>`;
+}
+function mountColorPickers(root) {
+  for (const panel of root.querySelectorAll('[data-color-picker]')) {
+    const store = root.querySelector(`#${panel.dataset.colorPicker}`);
+    const text = root.querySelector(`#${panel.dataset.colorPicker}-hex`);
+    const swatch = panel.previousElementSibling;
+    let hsv = hexToHsv(store.value);
+    panel.innerHTML = DOMPurify.sanitize(`<div class="color-area" tabindex="0" role="slider" aria-label="Saturation and brightness" aria-valuemin="0" aria-valuemax="100"><span class="color-area-handle"></span></div><input class="hue-slider" type="range" min="0" max="359" aria-label="Hue"><div class="color-presets">${COLOR_PRESETS.map(color => `<button type="button" class="color-preset" style="--swatch:${color}" data-preset="${color}" aria-label="${color}"></button>`).join('')}</div>`);
+    const area = panel.querySelector('.color-area');
+    const handle = panel.querySelector('.color-area-handle');
+    const hue = panel.querySelector('.hue-slider');
+    const paint = () => {
+      const hex = hsvToHex(hsv);
+      area.style.setProperty('--hue', `hsl(${Math.round(hsv.h)} 100% 50%)`);
+      handle.style.left = `${hsv.s * 100}%`;
+      handle.style.top = `${(1 - hsv.v) * 100}%`;
+      handle.style.setProperty('--swatch', hex);
+      area.setAttribute('aria-valuenow', String(Math.round(hsv.v * 100)));
+      area.setAttribute('aria-valuetext', hex);
+      hue.value = String(Math.round(hsv.h));
+      swatch.style.setProperty('--swatch', hex);
+      panel.querySelectorAll('[data-preset]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.preset === hex)));
+      return hex;
+    };
+    const commit = (fromText = false) => {
+      const hex = paint();
+      if (!fromText) text.value = hex;
+      if (store.value === hex) return;
+      store.value = hex;
+      store.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const pick = event => {
+      const box = area.getBoundingClientRect();
+      hsv = { ...hsv, s: Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)), v: 1 - Math.min(1, Math.max(0, (event.clientY - box.top) / box.height)) };
+      commit();
+    };
+    area.addEventListener('pointerdown', event => { area.setPointerCapture(event.pointerId); pick(event); });
+    area.addEventListener('pointermove', event => { if (area.hasPointerCapture(event.pointerId)) pick(event); });
+    area.addEventListener('keydown', event => {
+      const step = event.shiftKey ? 0.1 : 0.02;
+      const moves = { ArrowLeft: ['s', -step], ArrowRight: ['s', step], ArrowUp: ['v', step], ArrowDown: ['v', -step] }[event.key];
+      if (!moves) return;
+      event.preventDefault();
+      hsv = { ...hsv, [moves[0]]: Math.min(1, Math.max(0, hsv[moves[0]] + moves[1])) };
+      commit();
+    });
+    hue.addEventListener('input', () => { hsv = { ...hsv, h: Number(hue.value) }; commit(); });
+    panel.addEventListener('click', event => {
+      const preset = event.target.closest('[data-preset]');
+      if (preset) { hsv = hexToHsv(preset.dataset.preset); commit(); }
+    });
+    text.addEventListener('input', () => {
+      const hex = normalizeHex(text.value);
+      if (hex) { hsv = hexToHsv(hex); commit(true); }
+    });
+    text.addEventListener('blur', () => { text.value = store.value; });
+    paint();
+  }
+}
 function renderEditor() {
   const form=currentForm;form.design={...defaults,...form.design};form.questions ||= [];
   editorDirty=false;
-  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell"><header class="editor-head"><div><button class="button ghost" data-nav="/">← Dashboard</button><h1 class="editor-title">Edit form</h1></div><div class="top-actions"><button class="button" id="preview">Preview</button><button class="button" id="copy-link">Copy link</button><button class="button" id="embed-form">Embed on website</button><button class="button" id="save">Save draft</button><button class="button primary" id="publish">Publish</button></div></header><div class="editor-publication"><strong id="publication-state">${publicationLabel(form)}</strong><span id="save-state" class="save-state" role="status"></span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">＋ Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row"><label for="primary-color">Primary color</label><input type="color" id="primary-color" value="${esc(form.design.primary)}"></div><div class="color-row"><label for="background-color">Background</label><input type="color" id="background-color" value="${esc(form.design.background)}"></div><div class="color-row"><label for="text-color">Text color</label><input type="color" id="text-color" value="${esc(form.design.text)}"></div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty">Logo preview appears here</span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
+  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell">${header('/')}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav="/">${icon('arrowLeft')}Your forms</a><span aria-hidden="true">/</span><span aria-current="page">Edit form</span></nav><header class="editor-head"><div class="editor-heading"><div class="title-row"><h1 class="editor-title">Edit form</h1><span id="publication-state" class="status-pill" data-tone="${publicationTone(form)}">${publicationLabel(form)}</span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p></div><div class="editor-actions"><span id="save-state" class="save-state" role="status"></span><div class="button-group" role="group" aria-label="Share"><button class="button icon-button" id="preview" aria-label="Preview" title="Preview">${icon('eye')}</button><button class="button icon-button" id="copy-link" aria-label="Copy link" title="Copy link">${icon('link')}</button><button class="button icon-button" id="embed-form" aria-label="Embed on website" title="Embed on website">${icon('code')}</button></div><button class="button" id="save">${icon('save')}Save draft</button><button class="button primary" id="publish">${icon('send')}<span data-label>Publish</span></button></div></header><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">${icon('plus')}Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row">${colorField('primary-color', 'Primary color', form.design.primary)}</div><div class="color-row">${colorField('background-color', 'Background', form.design.background)}</div><div class="color-row">${colorField('text-color', 'Text color', form.design.text)}</div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><div class="input-icon">${icon('image')}<input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"></div><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty"></span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
+  mountColorPickers(app);
   const getSnapshot=()=>editorSnapshot();
   const saveState = document.querySelector('#save-state');
   const saveButton = document.querySelector('#save');
@@ -272,8 +419,9 @@ function renderEditor() {
     const canPublish = !editorDirty && !saving && !publishing && savedForm.questions.length > 0
       && savedForm.draft_version !== savedForm.published_version;
     publishButton.setAttribute('aria-disabled', String(!canPublish));
-    publishButton.textContent = publishing ? 'Publishing…' : hasPublicForm ? 'Publish changes' : 'Publish';
+    publishButton.querySelector('[data-label]').textContent = publishing ? 'Publishing…' : hasPublicForm ? 'Publish changes' : 'Publish';
     publicationState.textContent = publicationLabel(savedForm);
+    publicationState.dataset.tone = publicationTone(savedForm);
   };
   const setSaveState = (message, state = '') => {
     saveState.textContent = message;
@@ -413,13 +561,20 @@ function renderEditor() {
   document.querySelectorAll('#form-title,#form-description,#primary-color,#background-color,#text-color').forEach(input=>input.addEventListener('input',markUnsaved));
   document.querySelector('#logo-url').addEventListener('input',()=>{markUnsaved();updateLogoPreview()});
   updateLogoPreview();
-  document.querySelector('#preview').onclick=()=>{const draft=getSnapshot();sessionStorage.setItem('leadform-preview',json(draft));window.open(`/preview/${draft.id}`,'_blank')};
+  document.querySelector('#preview').onclick=()=>{const draft=getSnapshot();sessionStorage.setItem('leadform-preview',json(draft));sessionStorage.setItem('leadform-preview-return',location.pathname+location.search);window.open(`/preview/${draft.id}`,'_blank')};
   embedButton.onclick = () => showEmbedSnippet(form.id, embedButton);
   copyButton.onclick = async () => {
     const link = `${location.origin}/f/${form.id}`;
     try {
       await navigator.clipboard.writeText(link);
       showToast('Public link copied');
+      clearTimeout(copyButton.copiedTimer);
+      copyButton.innerHTML = DOMPurify.sanitize(icon('check'));
+      copyButton.classList.add('copied');
+      copyButton.copiedTimer = setTimeout(() => {
+        copyButton.innerHTML = DOMPurify.sanitize(icon('link'));
+        copyButton.classList.remove('copied');
+      }, 2000);
     } catch {
       window.prompt('Copy the public link', link);
     }
@@ -440,7 +595,7 @@ function showEmbedSnippet(id, trigger) {
       <textarea id="embed-code" rows="6" readonly></textarea>
     </div>
     <div class="response-actions">
-      <button class="button primary" id="copy-embed-code" type="button">Copy embed code</button>
+      <button class="button primary" id="copy-embed-code" type="button">${icon('copy')}Copy embed code</button>
       <button class="button" id="close-embed" type="button">Done</button>
     </div>
     <p id="embed-copy-status" role="status" class="muted" hidden></p>
@@ -460,6 +615,15 @@ function showEmbedSnippet(id, trigger) {
     notice.hidden = false;
   };
   dialog.querySelector('#close-embed').onclick = () => dialog.close();
+  // A click on the dimmed overlay lands on the dialog element itself, outside its box: close it.
+  // Only when the press also started outside, so selecting text and releasing on the overlay keeps it open.
+  const outside = event => {
+    const box = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+  };
+  let pressedOutside = false;
+  dialog.addEventListener('pointerdown', event => { pressedOutside = outside(event); });
+  dialog.addEventListener('click', event => { if (pressedOutside && outside(event)) dialog.close(); });
   dialog.addEventListener('close', () => {
     dialog.remove();
     trigger.focus();
@@ -563,6 +727,8 @@ function mountRespondent(form,preview,embedded) {
       ${question.required ? 'required' : ''} ${error} ${submitting ? 'readonly' : ''}
       autocomplete="${type === 'email' ? 'email' : 'off'}" placeholder="Type your answer here…">`;
   };
+  let stepDirection = '';
+  let shownProgress = 0;
   const render = (preferredChoice, focusQuestion = true) => {
     const path = calculatePath(form, answers);
     const question = questions.find(q => q.id === activeId);
@@ -572,7 +738,7 @@ function mountRespondent(form,preview,embedded) {
     const options = question ? choicesFor(question) : null;
     let content;
     if (done) {
-      content = `<div class="thankyou"><h1 tabindex="-1">${preview ? 'Preview complete' : 'Thank you'}</h1>
+      content = `<div class="thankyou"><span class="thankyou-mark">${icon('check')}</span><h1 tabindex="-1">${preview ? 'Preview complete' : 'Thank you'}</h1>
         <p>${preview ? 'No response was recorded. Return to the editor to keep working.' : 'Your response has been submitted.'}</p></div>`;
     } else if (!question) {
       content = `<h1>${esc(form.title)}</h1><p class="desc">This form has no questions yet.</p>`;
@@ -585,17 +751,22 @@ function mountRespondent(form,preview,embedded) {
         ${answerControl(question, options)}
         <div class="public-error" id="answer-error" role="alert">${esc(errorMessage)}</div>
         <div class="public-controls">
-          <button type="button" class="back-button" id="back" ${number <= 1 || submitting ? 'disabled' : ''}>Back</button>
-          <button type="button" class="ok-button" id="next" ${submitting ? 'disabled' : ''}>${action}</button>
+          ${number > 1 ? `<button type="button" class="back-button" id="back" ${submitting ? 'disabled' : ''}>${icon('arrowLeft')}Back</button>` : ''}
+          <button type="button" class="ok-button" id="next" ${submitting ? 'disabled' : ''}>${action}${submitting ? '' : icon(last ? 'check' : 'arrowRight')}</button>
         </div>`;
     }
     app.innerHTML = DOMPurify.sanitize(`<main class="public-page${embedded ? ' embedded-form' : ''}" style="${css}">
-      <div class="public-top"><div class="public-progress" role="progressbar" aria-label="Form progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="width:${progress}%"></div></div>
+      ${preview ? `<div class="preview-banner" role="region" aria-label="Preview"><span class="preview-banner-text">${icon('eye')}<strong>Preview</strong><span>Responses aren’t recorded. Unsaved edits are included.</span></span><button type="button" class="preview-exit" data-exit-preview>${icon('x')}Exit preview</button></div>` : ''}
+      <div class="public-top"><div class="public-progress" role="progressbar" aria-label="Form progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="width:${shownProgress}%"></div></div>
       <div class="public-inner">
-        ${preview ? '<p class="preview-label">Preview mode</p>' : ''}
         ${design.logo ? `<div class="public-brand"><img data-public-logo src="${esc(design.logo)}" alt="${esc(form.title)} logo"></div>` : ''}
-        <section class="public-content">${content}</section>
+        <section class="public-content${stepDirection ? ` step-${stepDirection}` : ''}">${content}</section>
       </div></main>`);
+    stepDirection = '';
+    app.querySelector('[data-exit-preview]')?.addEventListener('click', () => exitPreview(form.id));
+    const progressBar = app.querySelector('.public-progress');
+    requestAnimationFrame(() => { progressBar.style.width = `${progress}%`; });
+    shownProgress = progress;
     app.querySelector('[data-public-logo]')?.addEventListener('error', event => {
       event.currentTarget.closest('.public-brand').hidden = true;
     }, {once: true});
@@ -631,7 +802,7 @@ function mountRespondent(form,preview,embedded) {
     for (const button of buttons) {
       button.addEventListener('click', () => selectChoice(question, button.dataset.choice));
     }
-    app.querySelector('#back').addEventListener('click', back);
+    app.querySelector('#back')?.addEventListener('click', back);
     app.querySelector('#next').addEventListener('click', advance);
     app.querySelector('.public-page').addEventListener('keydown', event => {
       if (submitting || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey
@@ -658,6 +829,7 @@ function mountRespondent(form,preview,embedded) {
     if (index > 0) {
       activeId = path[index - 1];
       errorMessage = '';
+      stepDirection = 'back';
       render();
     }
   };
@@ -677,11 +849,13 @@ function mountRespondent(form,preview,embedded) {
     discardSkippedAnswers();
     if (destination) {
       activeId = destination;
+      stepDirection = 'forward';
       render();
       return;
     }
     if (preview) {
       done = true;
+      stepDirection = 'forward';
       render();
       return;
     }
@@ -691,6 +865,7 @@ function mountRespondent(form,preview,embedded) {
     try {
       await api(`/api/public/forms/${encodeURIComponent(form.id)}/submit`, {method: 'POST', body: json({answers, version: form.version, submissionId})});
       done = true;
+      stepDirection = 'forward';
     } catch (error) {
       errorMessage = error.message;
     } finally {
@@ -712,6 +887,35 @@ function responseTable(questions, responses) {
   </table></div>`;
 }
 
+function drawCalendar(calendar, calendars) {
+  const isoDate = date => date.toISOString().slice(0, 10);
+  const value = calendar.input.value;
+  if (!calendar.view) {
+    const base = value ? new Date(`${value}T00:00:00Z`) : new Date();
+    calendar.view = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), 1);
+  }
+  const first = new Date(calendar.view);
+  const year = first.getUTCFullYear();
+  const month = first.getUTCMonth();
+  const offset = (first.getUTCDay() + 6) % 7;
+  const days = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const [from, to] = calendars.map(item => item.input.value);
+  const today = isoDate(new Date());
+  const title = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(first);
+  const label = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
+  const cells = Array.from({ length: offset }, () => '<span class="calendar-blank"></span>');
+  for (let day = 1; day <= days; day += 1) {
+    const date = isoDate(new Date(Date.UTC(year, month, day)));
+    const classes = ['calendar-day'];
+    if (date === today) classes.push('today');
+    if (date === from || date === to) classes.push('selected');
+    if (from && to && date > from && date < to) classes.push('in-range');
+    classes.push(date === value ? 'own' : '');
+    cells.push(`<button type="button" class="${classes.join(' ').trim()}" data-date="${date}" aria-pressed="${date === value}" aria-label="${label.format(new Date(`${date}T00:00:00Z`))}">${day}</button>`);
+  }
+  const weekdays = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(day => `<span class="calendar-weekday" aria-hidden="true">${day}</span>`).join('');
+  calendar.element.innerHTML = DOMPurify.sanitize(`<div class="calendar-head"><button type="button" class="calendar-nav" data-step="-1" aria-label="Previous month">${icon('chevronLeft')}</button><span class="calendar-title">${esc(title)}</span><button type="button" class="calendar-nav" data-step="1" aria-label="Next month">${icon('chevronRight')}</button></div><div class="calendar-grid">${weekdays}${cells.join('')}</div>`);
+}
 async function responsesView(id) {
   const endpoint = `/api/forms/${encodeURIComponent(id)}/responses/query`;
   const query = values => api(endpoint, {method:'POST',body:json(values)});
@@ -723,46 +927,60 @@ async function responsesView(id) {
     ]);
     if (location.pathname !== `/responses/${encodeURIComponent(id)}`) return;
     app.innerHTML = DOMPurify.sanitize(`<main class="shell">
-      ${header(`<button class="button" data-nav="/edit/${esc(form.id)}">Edit form</button><button class="button" data-nav="/">Dashboard</button>`)}
-      <section class="responses-head"><div><p class="eyebrow">Responses</p><h1 class="page-title">${esc(form.title)}</h1></div></section>
-      <section id="response-alerts" class="panel response-alerts" aria-labelledby="response-alerts-heading">
-        <div class="response-alerts-top">
-          <div>
-            <h2 id="response-alerts-heading">Email alerts</h2>
-            <p id="alert-configuration" class="muted"></p>
-            <a id="alert-settings-link" href="/workspace" data-nav="/workspace">Workspace settings</a>
-          </div>
+      ${header('/')}
+      <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav="/">${icon('arrowLeft')}Your forms</a><span aria-hidden="true">/</span><span aria-current="page">Responses</span></nav>
+      <section class="responses-head"><h1 class="page-title">${esc(form.title)}</h1><div class="responses-actions">
+      <div class="popover-wrap"><button class="button icon-button" type="button" aria-label="Email alerts" title="Email alerts" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle>${icon('bell')}</button>
+      <div class="popover alerts-popover" role="dialog" aria-label="Email alerts" data-popover-panel hidden>
+      <section id="response-alerts" class="response-alerts" aria-labelledby="response-alerts-heading">
+        <div class="alerts-section">
+          <h2 id="response-alerts-heading">Email alerts</h2>
+          <p id="alert-configuration" class="muted"></p>
+          <a id="alert-settings-link" class="alerts-link" href="/workspace" data-nav="/workspace">${icon('settings')}Workspace settings</a>
+        </div>
+        <div class="alerts-section">
           <label class="alert-toggle"><input type="checkbox" id="enable-response-alerts"> Email me about new responses</label>
         </div>
-        <div class="response-alerts-top">
-          <p id="alert-delivery" class="muted" role="status"></p>
-          <button class="button ghost" id="refresh-alert-delivery" type="button">Refresh delivery status</button>
+        <div class="alerts-section alerts-delivery">
+          <div><span class="alerts-label">Delivery status</span><p id="alert-delivery" class="muted" role="status"></p></div>
+          <button class="button icon-button" id="refresh-alert-delivery" type="button" aria-label="Refresh delivery status" title="Refresh delivery status">${icon('refresh')}</button>
         </div>
         <p id="alert-error" class="error" role="alert" hidden></p>
-      </section>
-      <form id="response-filters" class="panel response-filters">
-        <div class="response-filter-fields">
-          <div class="field"><label for="response-search">Search answers</label><input id="response-search" name="search" type="search" maxlength="200" placeholder="Name, email or answer"></div>
-          <div class="field"><label for="response-from">From date (UTC)</label><input id="response-from" name="from" type="date"></div>
-          <div class="field"><label for="response-to">To date (UTC)</label><input id="response-to" name="to" type="date"></div>
+      </section></div></div>
+      <button class="button" data-nav="/edit/${esc(form.id)}">${icon('pencil')}Edit form</button>
+      <button class="button primary" id="export" type="button">${icon('download')}Export CSV</button>
+      </div></section>
+      <form id="response-filters" class="response-toolbar" novalidate>
+        <div class="toolbar-title">
+          <h2 id="response-heading">Completed responses</h2>
+          <span class="count-pill" id="response-count-pill" aria-hidden="true"></span>
+          <span id="response-count" class="visually-hidden" role="status"></span>
         </div>
-        <div class="response-actions">
-          <button class="button" type="submit">Apply filters</button><button class="button ghost" id="clear-response-filters" type="button">Clear filters</button>
+        <div class="toolbar-controls">
+          <label class="visually-hidden" for="response-search">Search answers</label>
+          <div class="input-icon toolbar-search">${icon('search')}<input id="response-search" class="control" name="search" type="search" maxlength="200" placeholder="Search responses"></div>
+          <div class="popover-wrap">
+            <button class="button" type="button" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle>${icon('filter')}Filter<span class="filter-count" data-filter-count aria-hidden="true" hidden></span></button>
+            <div class="popover filter-popover" role="dialog" aria-label="Filter by date" data-popover-panel hidden>
+              <div class="calendar-pair">
+                <div class="calendar-field"><label for="response-from">From date (UTC)</label><input id="response-from" class="control" name="from" type="date"><div class="calendar" data-calendar="response-from"></div></div>
+                <div class="calendar-field"><label for="response-to">To date (UTC)</label><input id="response-to" class="control" name="to" type="date"><div class="calendar" data-calendar="response-to"></div></div>
+              </div>
+              <div class="filter-footer">
+                <button class="button ghost" id="clear-response-filters" type="button">${icon('x')}Clear filters</button>
+                <button class="button primary" type="submit">${icon('check')}Apply</button>
+              </div>
+            </div>
+          </div>
         </div>
       </form>
+      <p id="active-response-filters" class="active-filters" hidden></p>
       <p id="response-error" class="error" role="alert" tabindex="-1" hidden></p>
-      <div class="response-results-bar">
-        <div>
-          <p id="response-count" role="status"></p>
-          <p id="active-response-filters" class="muted"></p>
-        </div>
-        <button class="button primary" id="export" type="button">Export CSV</button>
-      </div>
       <div id="response-results"></div>
       <nav class="response-pagination" aria-label="Response pages" hidden>
-        <button class="button" id="previous-response-page" type="button">Previous page</button>
+        <button class="button" id="previous-response-page" type="button">${icon('chevronLeft')}Previous page</button>
         <span id="response-page-number" class="muted"></span>
-        <button class="button" id="next-response-page" type="button">Next page</button>
+        <button class="button" id="next-response-page" type="button">Next page${icon('chevronRight')}</button>
       </nav>
     </main>`);
     mountResponseAlerts(alertsEndpoint, alertStatus);
@@ -794,7 +1012,13 @@ async function responsesView(id) {
       if (active.search) criteria.push(`Text “${active.search}”`);
       if (active.from) criteria.push(`from ${active.from}`);
       if (active.to) criteria.push(`through ${active.to}`);
-      applied.textContent = filtered ? criteria.join(' · ') : 'Showing all submissions';
+      applied.textContent = criteria.join(' · ');
+      applied.hidden = !filtered;
+      document.querySelector('#response-count-pill').textContent = String(data.total);
+      const dateFilters = [active.from, active.to].filter(Boolean).length;
+      const badge = document.querySelector('[data-filter-count]');
+      badge.textContent = String(dateFilters);
+      badge.hidden = dateFilters === 0;
 
       exportButton.disabled = pending || data.total === 0;
       previous.disabled = pending || page === 1;
@@ -833,14 +1057,36 @@ async function responsesView(id) {
         }
       }
     };
+    const calendars = [...filters.querySelectorAll('[data-calendar]')].map(element => ({ element, input: document.getElementById(element.dataset.calendar), view: null }));
+    const drawCalendars = () => calendars.forEach(calendar => drawCalendar(calendar, calendars));
+    for (const calendar of calendars) {
+      calendar.element.addEventListener('click', event => {
+        const step = event.target.closest('[data-step]');
+        const day = event.target.closest('[data-date]');
+        if (step) {
+          const view = new Date(calendar.view);
+          calendar.view = Date.UTC(view.getUTCFullYear(), view.getUTCMonth() + Number(step.dataset.step), 1);
+        } else if (day) {
+          calendar.input.value = calendar.input.value === day.dataset.date ? '' : day.dataset.date;
+        } else return;
+        drawCalendars();
+        calendar.element.querySelector(step ? `[data-step="${step.dataset.step}"]` : `[data-date="${day.dataset.date}"]`)?.focus();
+      });
+      calendar.input.addEventListener('change', () => { calendar.view = null; drawCalendars(); });
+    }
+    drawCalendars();
     filters.addEventListener('submit', event => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(filters));
+      closePopovers();
       load({...values,search:values.search.trim()});
     });
     document.querySelector('#clear-response-filters').onclick = () => {
       if (pending) return;
       filters.reset();
+      calendars.forEach(calendar => { calendar.view = null; });
+      drawCalendars();
+      closePopovers();
       load(emptyFilters);
     };
     previous.onclick = () => load(active, page - 1, true);
@@ -951,5 +1197,36 @@ function downloadCsv(form,questions,responses) {
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`${(form.title||'responses').replace(/[^a-z0-9-_]+/gi,'-').replace(/^-|-$/g,'')||'responses'}.csv`;link.click();URL.revokeObjectURL(url);
 }
 
-document.addEventListener('click',event=>{const link=event.target.closest('[data-nav]');if(link){event.preventDefault();go(link.dataset.nav)}});
+const closePopovers = (keep, returnFocus = false) => {
+  document.querySelectorAll('[data-popover-toggle][aria-expanded="true"]').forEach(toggle => {
+    const panel = toggle.nextElementSibling;
+    if (panel === keep) return;
+    panel.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    if (returnFocus) toggle.focus();
+  });
+};
+document.addEventListener('click', event => {
+  // The path is fixed at dispatch, so clicks on controls that re-render (calendar days) still count as inside.
+  const path = event.composedPath();
+  const toggle = path.find(node => node.matches?.('[data-popover-toggle]'));
+  const panel = toggle?.nextElementSibling;
+  closePopovers(panel ?? path.find(node => node.matches?.('[data-popover-panel]')));
+  if (!toggle) return;
+  const opening = panel.hidden;
+  panel.hidden = !opening;
+  toggle.setAttribute('aria-expanded', String(opening));
+  if (opening) panel.querySelector('.menu-item, input:not(:disabled), a, button:not(:disabled)')?.focus();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') return closePopovers(null, true);
+  const menu = event.target.closest?.('[role="menu"]');
+  if (!menu || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const items = [...menu.querySelectorAll('.menu-item')];
+  const index = items.indexOf(document.activeElement);
+  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+  items[(next + items.length) % items.length].focus();
+});
+document.addEventListener('click',async event=>{if(event.target.closest('[data-logout]')){event.preventDefault();await api('/api/logout',{method:'POST'});return go('/');}const link=event.target.closest('[data-nav]');if(link){event.preventDefault();go(link.dataset.nav)}});
 route();

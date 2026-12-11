@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { initializeSchema } from '../db/schema.mjs';
 
-const design = { primary: '#5366d8', background: '#f7f7f5', text: '#202124', logo: '' };
+const design = { primary: '#171717', background: '#ffffff', text: '#171717', logo: '' };
 const question = (id, title, type = 'short', required = true) => ({ id, title, type, required });
 export const examples = [
   {
