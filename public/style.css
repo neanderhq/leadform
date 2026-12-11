@@ -352,3 +352,12 @@ select:disabled{opacity:.5;cursor:not-allowed}
 .color-preset{aspect-ratio:1;border:0;border-radius:6px;background:var(--swatch);box-shadow:inset 0 0 0 1px rgb(0 0 0 / .1);cursor:pointer;transition:transform .1s}
 .color-preset:hover{transform:scale(1.08)}
 .color-preset[aria-pressed="true"]{box-shadow:0 0 0 2px var(--background),0 0 0 4px var(--foreground)}
+
+/* Status badge: no stroke, tinted by state */
+.status-pill{border:0;font-weight:500}
+.status-pill[data-tone="live"]{background:#f0fdf4;color:#15803d}
+.status-pill[data-tone="live"]::before{background:#22c55e}
+.status-pill[data-tone="changes"]{background:#fffbeb;color:#b45309}
+.status-pill[data-tone="changes"]::before{background:#f59e0b}
+.status-pill[data-tone="draft"]{background:var(--muted);color:#525252}
+.status-pill[data-tone="draft"]::before{background:#a3a3a3}
