@@ -43,7 +43,10 @@ function formatDate(value) { return new Intl.DateTimeFormat(undefined,{dateStyle
 function formatDateTime(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'}).format(new Date(value)); }
 function authBrand() { return '<div class="auth-brand"><img src="/leadform-logo.png" alt="" width="44" height="44">Leadform</div>'; }
 function authFooter() { return '<p class="auth-footer">Build forms. Collect responses. Export anytime.</p>'; }
-function header(actions='') { return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="28" height="28">Leadform</a><div class="top-actions">${actions}</div></header>`; }
+function header(active='/') {
+  const link = (href, label) => `<a class="button ghost${active === href ? ' active' : ''}" href="${href}" data-nav="${href}"${active === href ? ' aria-current="page"' : ''}>${label}</a>`;
+  return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="28" height="28">Leadform</a><nav class="top-actions" aria-label="Main">${link('/', 'Your forms')}${link('/workspace', 'Workspace settings')}<button class="button ghost" type="button" data-logout>Sign out</button></nav></header>`;
+}
 function showToast(message) { const node=document.createElement('div');node.className='toast';node.textContent=message;document.body.append(node);setTimeout(()=>node.remove(),2100); }
 
 async function route() {
@@ -140,7 +143,7 @@ async function workspaceView(initialState) {
         ${initial ? '<h1>Set up your workspace</h1><p>Name the workspace where you’ll manage your forms and responses.</p>' : ''}
         <div class="field">
           <label for="workspace-name">Workspace name</label>
-          <input class="control" id="workspace-name" required maxlength="80" autocomplete="organization" value="${esc(state.name ?? '')}">
+          <input class="control" id="workspace-name" required maxlength="80" autocomplete="organization" placeholder="Your team or company name" value="${esc(state.name ?? '')}">
         </div>
         ${initial ? '' : `<div class="field">
           <label for="alert-recipient">Response alert email (optional)</label>
@@ -154,7 +157,7 @@ async function workspaceView(initialState) {
       </form>`;
     app.innerHTML = DOMPurify.sanitize(initial
       ? `<main class="login-wrap">${authBrand()}${body}${authFooter()}</main>`
-      : `<main class="shell">${header('<a class="button" href="/" data-nav="/">Your forms</a>')}<h1 class="page-title">Workspace settings</h1>${body}</main>`);
+      : `<main class="shell">${header('/workspace')}<h1 class="page-title">Workspace settings</h1>${body}</main>`);
     const form = document.querySelector('#workspace-form');
     const button = form.querySelector('[type=submit]');
     const name = form.querySelector('#workspace-name');
@@ -207,8 +210,7 @@ async function dashboardView() {
   try {
     const [forms,workspace]=await Promise.all([api('/api/forms'),api('/api/workspace')]);
     if (!forms.length && !workspace.name && location.pathname === '/') return workspaceView(workspace);
-    app.innerHTML=DOMPurify.sanitize(`<main class="shell">${header('<a class="button ghost" href="/workspace" data-nav="/workspace">Workspace settings</a><button class="button ghost" id="logout">Sign out</button>')}<section class="dashboard-head"><div><p class="eyebrow workspace-name">${esc(workspace.name ?? 'Workspace')}</p><h1 class="page-title">Your forms</h1><p class="intro muted">Create a form and gather the responses that matter.</p></div><button class="button primary" id="create">＋ Create form</button></section>${forms.length?`<section class="form-list">${forms.map(form=>`<article class="form-card"><div><h2 class="form-title">${esc(form.title)}</h2><div class="form-meta">${form.response_count} ${form.response_count===1?'response':'responses'} · ${publicationLabel(form)} · Created ${formatDate(form.created_at)}</div></div><div class="row-actions"><button class="button small" data-response="${form.id}">View responses</button><button class="button small" data-edit="${form.id}">Edit</button><button class="button small danger" data-delete="${form.id}">Delete</button></div></article>`).join('')}</section>`:`<section class="empty"><h2>No forms yet</h2><p>Create your first form to start collecting responses.</p><button class="button primary" id="create-empty">Create your first form</button></section>`}</main>`);
-    document.querySelector('#logout').onclick=async()=>{await api('/api/logout',{method:'POST'});go('/')};
+    app.innerHTML=DOMPurify.sanitize(`<main class="shell">${header('/')}<section class="dashboard-head"><div><p class="eyebrow workspace-name">${esc(workspace.name ?? 'Workspace')}</p><h1 class="page-title">Your forms</h1><p class="intro muted">Create a form and gather the responses that matter.</p></div><button class="button primary" id="create">＋ Create form</button></section>${forms.length?`<section class="form-list">${forms.map(form=>`<article class="form-card"><div><h2 class="form-title">${esc(form.title)}</h2><div class="form-meta">${form.response_count} ${form.response_count===1?'response':'responses'} · ${publicationLabel(form)} · Created ${formatDate(form.created_at)}</div></div><div class="row-actions"><button class="button small" data-response="${form.id}">View responses</button><button class="button small" data-edit="${form.id}">Edit</button><button class="button small ghost danger" data-delete="${form.id}">Delete</button></div></article>`).join('')}</section>`:`<section class="empty"><h2>No forms yet</h2><p>Create your first form to start collecting responses.</p><button class="button primary" id="create-empty">Create your first form</button></section>`}</main>`);
     const create=async()=>{try{const form=await api('/api/forms',{method:'POST',body:'{}'});go(`/edit/${form.id}`)}catch(error){showToast(error.message)}};
     document.querySelector('#create').onclick=create;document.querySelector('#create-empty')?.addEventListener('click',create);
     document.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>go(`/edit/${button.dataset.edit}`));
@@ -253,7 +255,7 @@ function publicationLabel(form) {
 function renderEditor() {
   const form=currentForm;form.design={...defaults,...form.design};form.questions ||= [];
   editorDirty=false;
-  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell"><header class="editor-head"><div><button class="button ghost" data-nav="/">← Dashboard</button><h1 class="editor-title">Edit form</h1></div><div class="top-actions"><button class="button" id="preview">Preview</button><button class="button" id="copy-link">Copy link</button><button class="button" id="embed-form">Embed on website</button><button class="button" id="save">Save draft</button><button class="button primary" id="publish">Publish</button></div></header><div class="editor-publication"><strong id="publication-state">${publicationLabel(form)}</strong><span id="save-state" class="save-state" role="status"></span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">＋ Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row"><label for="primary-color">Primary color</label><input type="color" id="primary-color" value="${esc(form.design.primary)}"></div><div class="color-row"><label for="background-color">Background</label><input type="color" id="background-color" value="${esc(form.design.background)}"></div><div class="color-row"><label for="text-color">Text color</label><input type="color" id="text-color" value="${esc(form.design.text)}"></div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty">Logo preview appears here</span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
+  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell">${header('/')}<header class="editor-head"><div><h1 class="editor-title">Edit form</h1></div><div class="top-actions"><button class="button" id="preview">Preview</button><button class="button" id="copy-link">Copy link</button><button class="button" id="embed-form">Embed on website</button><button class="button" id="save">Save draft</button><button class="button primary" id="publish">Publish</button></div></header><div class="editor-publication"><strong id="publication-state" class="status-pill">${publicationLabel(form)}</strong><span id="save-state" class="save-state" role="status"></span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">＋ Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row"><label for="primary-color">Primary color</label><input type="color" id="primary-color" value="${esc(form.design.primary)}"></div><div class="color-row"><label for="background-color">Background</label><input type="color" id="background-color" value="${esc(form.design.background)}"></div><div class="color-row"><label for="text-color">Text color</label><input type="color" id="text-color" value="${esc(form.design.text)}"></div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty">Logo preview appears here</span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
   const getSnapshot=()=>editorSnapshot();
   const saveState = document.querySelector('#save-state');
   const saveButton = document.querySelector('#save');
@@ -585,7 +587,7 @@ function mountRespondent(form,preview,embedded) {
         ${answerControl(question, options)}
         <div class="public-error" id="answer-error" role="alert">${esc(errorMessage)}</div>
         <div class="public-controls">
-          <button type="button" class="back-button" id="back" ${number <= 1 || submitting ? 'disabled' : ''}>Back</button>
+          ${number > 1 ? `<button type="button" class="back-button" id="back" ${submitting ? 'disabled' : ''}>Back</button>` : ''}
           <button type="button" class="ok-button" id="next" ${submitting ? 'disabled' : ''}>${action}</button>
         </div>`;
     }
@@ -631,7 +633,7 @@ function mountRespondent(form,preview,embedded) {
     for (const button of buttons) {
       button.addEventListener('click', () => selectChoice(question, button.dataset.choice));
     }
-    app.querySelector('#back').addEventListener('click', back);
+    app.querySelector('#back')?.addEventListener('click', back);
     app.querySelector('#next').addEventListener('click', advance);
     app.querySelector('.public-page').addEventListener('keydown', event => {
       if (submitting || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey
@@ -723,8 +725,8 @@ async function responsesView(id) {
     ]);
     if (location.pathname !== `/responses/${encodeURIComponent(id)}`) return;
     app.innerHTML = DOMPurify.sanitize(`<main class="shell">
-      ${header(`<button class="button" data-nav="/edit/${esc(form.id)}">Edit form</button><button class="button" data-nav="/">Dashboard</button>`)}
-      <section class="responses-head"><div><p class="eyebrow">Responses</p><h1 class="page-title">${esc(form.title)}</h1></div></section>
+      ${header('/')}
+      <section class="responses-head"><div><p class="eyebrow">Responses</p><h1 class="page-title">${esc(form.title)}</h1></div><button class="button" data-nav="/edit/${esc(form.id)}">Edit form</button></section>
       <section id="response-alerts" class="panel response-alerts" aria-labelledby="response-alerts-heading">
         <div class="response-alerts-top">
           <div>
@@ -951,5 +953,5 @@ function downloadCsv(form,questions,responses) {
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`${(form.title||'responses').replace(/[^a-z0-9-_]+/gi,'-').replace(/^-|-$/g,'')||'responses'}.csv`;link.click();URL.revokeObjectURL(url);
 }
 
-document.addEventListener('click',event=>{const link=event.target.closest('[data-nav]');if(link){event.preventDefault();go(link.dataset.nav)}});
+document.addEventListener('click',async event=>{if(event.target.closest('[data-logout]')){event.preventDefault();await api('/api/logout',{method:'POST'});return go('/');}const link=event.target.closest('[data-nav]');if(link){event.preventDefault();go(link.dataset.nav)}});
 route();
