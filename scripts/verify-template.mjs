@@ -193,10 +193,11 @@ try {
   const ownerEmail = 'leadform-publisher@example.test';
   publisher.setEmail(ownerEmail);
   Object.assign(process.env, auth.environment);
+  const { FIREBASE_AUTH_EMULATOR_HOST, ...authBindings } = auth.runtimeEnvironment;
   await startRuntime({
     DATABASE_URL: schemaUrl(runtimeDatabase, freshSchema),
-    ...auth.runtimeEnvironment, NEANDER_AUTH_FIRST_PUBLISHER_URL: publisher.url,
-  });
+    ...authBindings, NEANDER_AUTH_FIRST_PUBLISHER_URL: publisher.url,
+  }, { FIREBASE_AUTH_EMULATOR_HOST });
   await verifyFirstUse({ browser, origin:origin.origin, ownerEmail, ownerPassword:environment.OWNER_PASSWORD, restart });
   await stopRuntime();
   await verifyLegacyUpgrade(legacySchema, 'old@example.invalid');
