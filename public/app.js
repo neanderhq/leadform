@@ -52,12 +52,22 @@ async function route() {
   if (pathname.startsWith('/responses/')) return responsesView(decodeURIComponent(pathname.slice(11)));
   if (pathname.startsWith('/edit/')) return editorView(decodeURIComponent(pathname.slice(6)));
   const state=await api('/api/session');
-  if (!state.owner) return loginView();
+  if (!state.owner) return loginView(state);
   if (pathname === '/workspace') return workspaceView();
   return dashboardView();
 }
-async function loginView() {
-  app.innerHTML=DOMPurify.sanitize(`<main class="login-wrap"><form class="login-card" id="login-form"><div class="wordmark">Leadform</div><h1>Welcome back</h1><p>Sign in to manage your forms and responses.</p><div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required value="admin"></div><div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" aria-describedby="password-help" required><p id="password-help" class="hint">First visit? Use the owner password assigned to this Neander app.</p></div><div id="login-error" class="error" role="alert"></div><button class="button primary" type="submit">Sign in</button></form></main>`);
+async function loginView(state) {
+  state = state || await api('/api/session');
+  const url = new URL(location.href);
+  const code = url.searchParams.get('oobCode');
+  if (code) {
+    url.searchParams.delete('oobCode');
+    history.replaceState({}, '', url);
+  }
+  if (!state.ownerReady) return publisherSetupView(code);
+  const label = state.legacyOwner ? 'Username' : 'Email address';
+  const entry = state.legacyOwner ? 'type="text" value="admin"' : 'type="email"';
+  app.innerHTML=DOMPurify.sanitize(`<main class="login-wrap"><form class="login-card" id="login-form"><div class="wordmark">Leadform</div><h1>Welcome back</h1><p>Sign in to manage your forms and responses.</p><div class="field"><label for="username">${label}</label><input id="username" name="username" ${entry} autocomplete="username" required></div><div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><div id="login-error" class="error" role="alert"></div><button class="button primary" type="submit">Sign in</button></form></main>`);
   const form = document.querySelector('#login-form');
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -72,6 +82,50 @@ async function loginView() {
     } finally {
       button.disabled = false;
     }
+  });
+}
+function publisherSetupView(code) {
+  const title = code ? 'Create your owner account' : 'Set up Leadform';
+  const description = code
+    ? 'Enter the email address that received the link and choose a password.'
+    : 'Use the email address you published with in Neander.';
+  app.innerHTML = DOMPurify.sanitize(`<main class="login-wrap">
+    <form class="login-card" id="owner-setup-form">
+      <div class="wordmark">Leadform</div><h1 tabindex="-1">${title}</h1><p>${description}</p>
+      <div class="field"><label for="owner-email">Email address</label><input id="owner-email" name="email" type="email" autocomplete="username" required></div>
+      ${code ? '<div class="field"><label for="owner-password">Password</label><input id="owner-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div>' : ''}
+      <p id="setup-feedback" tabindex="-1" hidden></p>
+      <button class="button primary" type="submit">${code ? 'Create owner account' : 'Send sign-in link'}</button>
+      ${code ? '<button class="button" type="button" id="replace-link">Request a new sign-in link</button>' : ''}
+    </form>
+  </main>`);
+  const form = document.querySelector('#owner-setup-form');
+  const message = form.querySelector('#setup-feedback');
+  form.querySelector('h1').focus();
+  form.querySelector('#replace-link')?.addEventListener('click', () => publisherSetupView());
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const submit = form.querySelector('[type=submit]');
+    submit.disabled = true;
+    message.hidden = true;
+    const fields = Object.fromEntries(new FormData(form));
+    try {
+      const result = await api(code ? '/api/owner/setup' : '/api/owner/setup-link', {
+        method:'POST', body:json(code ? { ...fields, code } : fields),
+      });
+      if (code) return await go('/');
+      message.className = 'hint';
+      message.setAttribute('role','status');
+      message.textContent = result.message;
+    } catch (error) {
+      message.className = 'error';
+      message.setAttribute('role','alert');
+      message.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+    message.hidden = false;
+    message.focus();
   });
 }
 async function workspaceView(initialState) {

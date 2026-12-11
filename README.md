@@ -73,7 +73,7 @@ Edit `.env`. The database URL is already set for the local service above.
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection used by this local app. |
-| `OWNER_PASSWORD` | Your unique password for the `admin` owner account. |
+| `OWNER_PASSWORD` | One-time migration input for an existing owner that signed in using the original generated password. |
 | `SESSION_SECRET` | A random secret used for owner sessions. |
 
 Generate a value for each blank secret and paste it into the environment file:
@@ -94,7 +94,7 @@ npm run dev
 
 Open **http://127.0.0.1:3000**.
 
-Sign in as **`admin`** with the `OWNER_PASSWORD` you configured. Name your
+On the published app, enter the email address you used to publish in Neander. Open the sign-in link to choose an owner password, then name your
 workspace and create your first form. To try the seeded demo instead, run
 `npm run db:seed` on a disposable database before starting the app.
 

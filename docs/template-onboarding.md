@@ -29,10 +29,9 @@ dependencies remain resolved through the checked-in lockfile.
 The catalog ID is `leadform`, with display title **Form Builder**. The manifest in
 `.neander/template.yaml` declares metadata, commands, seed and screenshot. The
 Compose recipe remains the normal publishing definition for the Express app.
-Its environment requires a provisioned PostgreSQL `DATABASE_URL`, generated
-`OWNER_PASSWORD` and generated `SESSION_SECRET`. Sign in as `admin`; the project
-owner must receive their generated password through the provisioning consumer.
-Do not put that password in the public catalog, screenshot or browser assets.
+The recipe uses provisioned PostgreSQL, managed authentication and a generated
+session signing secret. Open the published app, enter the email you published
+with in Neander, and follow the sign-in link to choose the owner password.
 
 This app already creates schema at startup. Its shared `db/schema.mjs` initializer
 applies versioned SQL under a PostgreSQL transaction/advisory lock. Both startup

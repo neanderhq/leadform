@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { examples } from '../.neander/seed.mjs';
 import { renderResponseAlert } from '../response-alert-email.js';
 
-for (const missing of ['DATABASE_URL', 'OWNER_PASSWORD', 'SESSION_SECRET', 'APP_ORIGIN']) {
+for (const missing of ['DATABASE_URL', 'SESSION_SECRET', 'APP_ORIGIN']) {
   test(`startup rejects missing ${missing} before serving the app`, () => {
     const env = { ...process.env, DATABASE_URL: 'postgresql://unused:unused@127.0.0.1:9/unused', OWNER_PASSWORD: 'a-local-test-password', SESSION_SECRET: 'a-local-test-session-secret', APP_ORIGIN: 'http://127.0.0.1:8080' };
     delete env[missing];

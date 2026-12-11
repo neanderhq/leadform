@@ -3,7 +3,7 @@ FROM node:26.14.0-alpine3.24@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
-COPY --chown=node:node server.js response-alerts.js response-alert-email.js ./
+COPY --chown=node:node server.js owner-auth.js publisher.js response-alerts.js response-alert-email.js ./
 COPY --chown=node:node db ./db
 COPY --chown=node:node public ./public
 COPY .neander/entrypoint.sh /usr/local/bin/neander-entrypoint
@@ -17,7 +17,7 @@ COPY --from=build /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
-COPY --from=build --chown=node:node /app/server.js /app/response-alerts.js /app/response-alert-email.js ./
+COPY --from=build --chown=node:node /app/server.js /app/owner-auth.js /app/publisher.js /app/response-alerts.js /app/response-alert-email.js ./
 COPY --from=build --chown=node:node /app/db ./db
 COPY --from=build --chown=node:node /app/public ./public
 COPY --from=build /usr/local/bin/neander-entrypoint /usr/local/bin/neander-entrypoint

@@ -11,6 +11,9 @@ import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { seed } from '../.neander/seed.mjs';
 import { verifyFirstUse } from './verify-first-use.mjs';
+import { startAuthEmulator } from './test-native-auth.mjs';
+import { startPublisherFixture } from './publisher-fixture.mjs';
+import { hashOwnerPassword } from '../owner-auth.js';
 import {
   startControlledAlertProvider, verifyInlineEmbed, verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
@@ -42,6 +45,7 @@ const db = new Client({ connectionString: databaseUrl });
 let browser;
 let connected = false;
 let controlledProvider;
+let publisher, auth;
 async function ready() {
   for (let attempt = 0; attempt < 120; attempt++) {
     try { if ((await fetch(`${origin.origin}/api/session`)).ok) return; } catch {}
@@ -138,7 +142,18 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
     assert.deepEqual((await legacyDb.query('SELECT state,provider_id FROM response_alerts ORDER BY response_id')).rows, [
       { state:'accepted',provider_id:'prior-receipt' }, { state:'failed',provider_id:null }, { state:'unconfirmed',provider_id:null },
     ]);
-    await restart();
+    const [runningSettings, runningSdkEnvironment] = launchEnvironment;
+    await stopRuntime();
+    await startRuntime({ ...runningSettings, OWNER_PASSWORD: "" }, runningSdkEnvironment);
+    const owner = await browser.newContext();
+    try {
+      const state = await json(await owner.request.get(origin.origin + '/api/session'));
+      assert.equal(state.legacyOwner, true);
+      await json(await owner.request.post(origin.origin + '/api/login', {
+        headers: { origin: origin.origin, 'x-csrf-token': state.csrfToken },
+        data: { username: 'admin', password: environment.OWNER_PASSWORD },
+      }));
+    } finally { await owner.close(); }
     assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
     assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
     if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
@@ -173,11 +188,26 @@ try {
   for (const schema of schemas) await db.query('CREATE SCHEMA ' + schema);
   await exec('npx', ['playwright', 'install', ...(process.platform === 'linux' && !localNode ? ['--with-deps'] : []), 'chromium'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
   browser = await chromium.launch();
-  await startRuntime({ DATABASE_URL: schemaUrl(runtimeDatabase, freshSchema) });
-  await verifyFirstUse({ browser, origin:origin.origin, ownerPassword:environment.OWNER_PASSWORD, restart });
+  auth = await startAuthEmulator(providerHostname);
+  publisher = await startPublisherFixture(providerHostname);
+  const ownerEmail = 'leadform-publisher@example.test';
+  publisher.setEmail(ownerEmail);
+  Object.assign(process.env, auth.environment);
+  const { FIREBASE_AUTH_EMULATOR_HOST, ...authBindings } = auth.runtimeEnvironment;
+  await startRuntime({
+    DATABASE_URL: schemaUrl(runtimeDatabase, freshSchema),
+    ...authBindings, NEANDER_AUTH_FIRST_PUBLISHER_URL: publisher.url,
+  }, { FIREBASE_AUTH_EMULATOR_HOST });
+  await verifyFirstUse({ browser, origin:origin.origin, ownerEmail, ownerPassword:environment.OWNER_PASSWORD, restart });
   await stopRuntime();
   await verifyLegacyUpgrade(legacySchema, 'old@example.invalid');
   await verifyLegacyUpgrade(missingRecipientSchema);
+  const { initializeSchema } = await import('../db/schema.mjs');
+  const { Pool } = await import('pg');
+  const seedPool = new Pool({ connectionString: databaseUrl });
+  try { await initializeSchema(seedPool); } finally { await seedPool.end(); }
+  await db.query('INSERT INTO leadform_owner(id,password_hash) VALUES(1,$1) ON CONFLICT DO NOTHING',
+    [await hashOwnerPassword(environment.OWNER_PASSWORD)]);
   await startRuntime();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM forms')).rows[0].count, 3);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 5);
@@ -435,6 +465,8 @@ try {
 } finally {
   if (browser) await browser.close();
   await stopRuntime().catch(() => {});
+  await publisher?.close();
+  await auth?.close();
   if (connected) {
     for (const schema of schemas) await db.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
     await db.end();
