@@ -361,3 +361,14 @@ select:disabled{opacity:.5;cursor:not-allowed}
 .status-pill[data-tone="changes"]::before{background:#f59e0b}
 .status-pill[data-tone="draft"]{background:var(--muted);color:#525252}
 .status-pill[data-tone="draft"]::before{background:#a3a3a3}
+
+/* Preview banner */
+.preview-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:6px 16px 6px 24px;background:#171717;color:#fafafa;font-size:13px;line-height:20px}
+.preview-banner-text{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.preview-banner-text strong{font-weight:600}
+.preview-banner-text span{color:#a3a3a3}
+.preview-banner .icon{width:16px;height:16px}
+.preview-exit{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:1px solid rgb(255 255 255 / .2);border-radius:8px;background:transparent;color:#fafafa;font-size:13px;font-weight:500;flex-shrink:0;transition:background-color .15s}
+.preview-exit:hover{background:rgb(255 255 255 / .1)}
+.preview-exit:focus-visible{outline:2px solid #fafafa;outline-offset:2px}
+@media(max-width:600px){.preview-banner{padding:6px 12px}.preview-banner-text span{display:none}}

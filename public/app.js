@@ -740,13 +740,18 @@ function mountRespondent(form,preview,embedded) {
         </div>`;
     }
     app.innerHTML = DOMPurify.sanitize(`<main class="public-page${embedded ? ' embedded-form' : ''}" style="${css}">
+      ${preview ? `<div class="preview-banner" role="region" aria-label="Preview"><span class="preview-banner-text">${icon('eye')}<strong>Preview</strong><span>Responses aren’t recorded. Unsaved edits are included.</span></span><button type="button" class="preview-exit" data-exit-preview>${icon('x')}Exit preview</button></div>` : ''}
       <div class="public-top"><div class="public-progress" role="progressbar" aria-label="Form progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="width:${shownProgress}%"></div></div>
       <div class="public-inner">
-        ${preview ? '<p class="preview-label">Preview mode</p>' : ''}
         ${design.logo ? `<div class="public-brand"><img data-public-logo src="${esc(design.logo)}" alt="${esc(form.title)} logo"></div>` : ''}
         <section class="public-content${stepDirection ? ` step-${stepDirection}` : ''}">${content}</section>
       </div></main>`);
     stepDirection = '';
+    app.querySelector('[data-exit-preview]')?.addEventListener('click', () => {
+      // Preview opens in its own tab from the editor; close it, or return to the editor if the tab was opened directly.
+      window.close();
+      setTimeout(() => { if (!window.closed) location.assign(`/edit/${encodeURIComponent(form.id)}`); }, 150);
+    });
     const progressBar = app.querySelector('.public-progress');
     requestAnimationFrame(() => { progressBar.style.width = `${progress}%`; });
     shownProgress = progress;
