@@ -41,6 +41,8 @@ window.addEventListener('beforeunload', event => {
 });
 function formatDate(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(new Date(value)); }
 function formatDateTime(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'}).format(new Date(value)); }
+function authBrand() { return '<div class="auth-brand"><img src="/leadform-logo.png" alt="" width="44" height="44">Leadform</div>'; }
+function authFooter() { return '<p class="auth-footer">Build forms. Collect responses. Export anytime.</p>'; }
 function header(actions='') { return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="32" height="32">Leadform</a><div class="top-actions">${actions}</div></header>`; }
 function showToast(message) { const node=document.createElement('div');node.className='toast';node.textContent=message;document.body.append(node);setTimeout(()=>node.remove(),2100); }
 
@@ -67,7 +69,7 @@ async function loginView(state) {
   if (!state.ownerReady) return publisherSetupView(code);
   const label = state.legacyOwner ? 'Username' : 'Email address';
   const entry = state.legacyOwner ? 'type="text" value="admin"' : 'type="email"';
-  app.innerHTML=DOMPurify.sanitize(`<main class="login-wrap"><form class="login-card" id="login-form"><div class="wordmark"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="32" height="32">Leadform</div><h1>Welcome back</h1><p>Sign in to manage your forms and responses.</p><div class="field"><label for="username">${label}</label><input id="username" name="username" ${entry} autocomplete="username" required></div><div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><div id="login-error" class="error" role="alert"></div><button class="button primary" type="submit">Sign in</button></form></main>`);
+  app.innerHTML=DOMPurify.sanitize(`<main class="login-wrap">${authBrand()}<form class="login-card" id="login-form"><h1>Welcome back</h1><p>Sign in to manage your forms and responses.</p><div class="field"><label for="username">${label}</label><input id="username" name="username" ${entry} autocomplete="username" required></div><div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><div id="login-error" class="error" role="alert"></div><button class="button primary" type="submit">Sign in</button></form>${authFooter()}</main>`);
   const form = document.querySelector('#login-form');
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -89,15 +91,15 @@ function publisherSetupView(code) {
   const description = code
     ? 'Enter the email address that received the link and choose a password.'
     : 'Use the email address you published with in Neander.';
-  app.innerHTML = DOMPurify.sanitize(`<main class="login-wrap">
+  app.innerHTML = DOMPurify.sanitize(`<main class="login-wrap">${authBrand()}
     <form class="login-card" id="owner-setup-form">
-      <div class="wordmark"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="32" height="32">Leadform</div><h1 tabindex="-1">${title}</h1><p>${description}</p>
+      <h1 tabindex="-1">${title}</h1><p>${description}</p>
       <div class="field"><label for="owner-email">Email address</label><input id="owner-email" name="email" type="email" autocomplete="username" required></div>
       ${code ? '<div class="field"><label for="owner-password">Password</label><input id="owner-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div>' : ''}
       <p id="setup-feedback" tabindex="-1" hidden></p>
       <button class="button primary" type="submit">${code ? 'Create owner account' : 'Send sign-in link'}</button>
-      ${code ? '<button class="button" type="button" id="replace-link">Request a new sign-in link</button>' : ''}
-    </form>
+      ${code ? '<div class="auth-secondary"><button class="button" type="button" id="replace-link">Request a new sign-in link</button></div>' : ''}
+    </form>${authFooter()}
   </main>`);
   const form = document.querySelector('#owner-setup-form');
   const message = form.querySelector('#setup-feedback');
@@ -135,7 +137,7 @@ async function workspaceView(initialState) {
     if (location.pathname !== (initial ? '/' : '/workspace')) return;
     const body = `
       <form id="workspace-form" class="${initial ? 'login-card' : 'panel workspace-panel'}" novalidate>
-        ${initial ? '<div class="wordmark"><img class="wordmark-logo" src="/leadform-logo.png" alt="" width="32" height="32">Leadform</div><h1>Set up your workspace</h1><p>Name the workspace where you’ll manage your forms and responses.</p>' : ''}
+        ${initial ? '<h1>Set up your workspace</h1><p>Name the workspace where you’ll manage your forms and responses.</p>' : ''}
         <div class="field">
           <label for="workspace-name">Workspace name</label>
           <input class="control" id="workspace-name" required maxlength="80" autocomplete="organization" value="${esc(state.name ?? '')}">
@@ -151,7 +153,7 @@ async function workspaceView(initialState) {
         ${initial ? '<button class="button ghost" id="setup-sign-out" type="button">Sign out</button>' : ''}
       </form>`;
     app.innerHTML = DOMPurify.sanitize(initial
-      ? `<main class="login-wrap">${body}</main>`
+      ? `<main class="login-wrap">${authBrand()}${body}${authFooter()}</main>`
       : `<main class="shell">${header('<a class="button" href="/" data-nav="/">Your forms</a>')}<h1 class="page-title">Workspace settings</h1>${body}</main>`);
     const form = document.querySelector('#workspace-form');
     const button = form.querySelector('[type=submit]');
