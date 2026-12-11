@@ -69,9 +69,10 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
     await page.setViewportSize({ width: 375, height: 812 });
     const search = page.getByRole('searchbox', { name: 'Search answers' });
     await search.fill(filters.search);
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
     await page.getByLabel('From date (UTC)').fill(start);
     await page.getByLabel('To date (UTC)').fill(final);
-    await page.getByRole('button', { name: 'Apply filters' }).press('Enter');
+    await page.getByRole('button', { name: 'Apply', exact: true }).press('Enter');
     await expect(page.locator('#response-count')).toHaveText('21 matching responses');
     await expect(page.locator('#active-response-filters')).toContainText('cOpPeR % fInCh');
     await expect(page.locator('#next-response-page')).toBeEnabled();
@@ -92,11 +93,13 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
     await expect(page.getByRole('heading', { name: 'No matching responses' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
     await capture(page, 'filters-phone-no-matches');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
     await page.getByRole('button', { name: 'Clear filters' }).press('Enter');
     await expect(page.locator('#response-count')).toHaveText('24 completed responses');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
     await page.getByLabel('From date (UTC)').fill(final);
     await page.getByLabel('To date (UTC)').fill(start);
-    await page.getByRole('button', { name: 'Apply filters' }).press('Enter');
+    await page.getByRole('button', { name: 'Apply', exact: true }).press('Enter');
     await expect(page.locator('#response-error')).toBeFocused();
     await expect(page.locator('#response-count')).toHaveText('24 completed responses');
     await page.reload();

@@ -247,3 +247,54 @@ input[type=checkbox]:disabled{opacity:.5;cursor:not-allowed}
 @media(max-width:600px){.question-top{display:flex}.question-tools{border-top:0;padding-top:0}}
 .alerts-popover .button.ghost{padding:0 8px;margin-left:-8px;height:32px}
 .alerts-popover .alert-toggle{font-weight:500}
+
+/* Responses toolbar, date filter and alerts popover */
+.response-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0 12px;flex-wrap:wrap}
+.toolbar-title{display:flex;align-items:center;gap:8px}
+.toolbar-title h2{margin:0;font-size:16px;line-height:24px;font-weight:600;letter-spacing:-.01em}
+.count-pill{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted);border:1px solid var(--border);font-size:12px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums}
+.toolbar-controls{display:flex;align-items:center;gap:8px}
+.toolbar-search{width:260px}
+.filter-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--primary);color:var(--primary-foreground);font-size:11px;font-weight:600}
+.filter-count[hidden]{display:none}
+.active-filters{margin:-4px 0 12px;font-size:12px;line-height:16px;color:var(--muted-foreground);overflow-wrap:anywhere}
+.active-filters[hidden]{display:none}
+.filter-popover{width:min(560px,calc(100vw - 32px));padding:16px}
+.calendar-pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.calendar-field{display:grid;gap:8px;align-content:start}
+.calendar-field label{font-size:12px;line-height:16px;font-weight:500;color:var(--muted-foreground)}
+.calendar{border:1px solid var(--border);border-radius:10px;padding:8px}
+.calendar-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.calendar-title{font-size:14px;line-height:20px;font-weight:500}
+.calendar-nav{display:inline-grid;place-items:center;width:28px;height:28px;border:1px solid var(--border);border-radius:6px;background:var(--background);color:var(--foreground);transition:background-color .15s}
+.calendar-nav:hover{background:var(--muted)}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.calendar-weekday{display:grid;place-items:center;height:28px;font-size:12px;color:var(--muted-foreground)}
+.calendar-day{height:32px;border:0;border-radius:6px;background:transparent;color:var(--foreground);font-size:13px;font-variant-numeric:tabular-nums;transition:background-color .12s,color .12s}
+.calendar-day:hover{background:var(--muted)}
+.calendar-day.today{font-weight:600;box-shadow:inset 0 0 0 1px var(--border)}
+.calendar-day.in-range{background:var(--muted);border-radius:0}
+.calendar-day.selected{background:var(--primary);color:var(--primary-foreground)}
+.filter-footer{display:flex;justify-content:space-between;align-items:center;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}
+.alerts-popover{width:min(420px,calc(100vw - 32px));padding:0}
+.alerts-section{padding:16px 20px}
+.alerts-section+.alerts-section{border-top:1px solid var(--border)}
+.alerts-popover .response-alerts h2{font-size:15px;line-height:22px;margin:0 0 4px}
+.alerts-popover .response-alerts p{font-size:13px;line-height:20px;margin:0}
+.alerts-link{display:inline-flex;align-items:center;gap:6px;margin-top:10px;font-size:13px;font-weight:500;text-decoration:none;color:var(--foreground)}
+.alerts-link:hover{text-decoration:underline}
+.alerts-link .icon{width:14px;height:14px;color:var(--muted-foreground)}
+.alerts-popover .alert-toggle{gap:10px;font-size:14px;font-weight:500}
+.alerts-delivery{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#fafafa;border-radius:0 0 12px 12px}
+.alerts-label{display:block;font-size:12px;line-height:16px;font-weight:500;color:var(--muted-foreground);margin-bottom:2px}
+.alerts-popover #alert-error{margin:0;padding:0 20px 16px}
+@media(max-width:760px){
+  .response-toolbar{align-items:stretch;flex-direction:column}
+  .toolbar-controls{width:100%}
+  .toolbar-search{flex:1;width:auto}
+  .calendar-pair{grid-template-columns:1fr}
+  .filter-popover{max-height:70vh;overflow:auto}
+}
+#alert-settings-link.alerts-link{display:inline-flex;align-items:center;gap:6px;margin-top:12px;font-size:13px}
+.alerts-section{padding:20px}
+.alerts-popover .response-alerts p#alert-configuration{margin-top:2px}

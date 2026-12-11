@@ -769,6 +769,35 @@ function responseTable(questions, responses) {
   </table></div>`;
 }
 
+function drawCalendar(calendar, calendars) {
+  const isoDate = date => date.toISOString().slice(0, 10);
+  const value = calendar.input.value;
+  if (!calendar.view) {
+    const base = value ? new Date(`${value}T00:00:00Z`) : new Date();
+    calendar.view = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), 1);
+  }
+  const first = new Date(calendar.view);
+  const year = first.getUTCFullYear();
+  const month = first.getUTCMonth();
+  const offset = (first.getUTCDay() + 6) % 7;
+  const days = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const [from, to] = calendars.map(item => item.input.value);
+  const today = isoDate(new Date());
+  const title = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(first);
+  const label = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
+  const cells = Array.from({ length: offset }, () => '<span class="calendar-blank"></span>');
+  for (let day = 1; day <= days; day += 1) {
+    const date = isoDate(new Date(Date.UTC(year, month, day)));
+    const classes = ['calendar-day'];
+    if (date === today) classes.push('today');
+    if (date === from || date === to) classes.push('selected');
+    if (from && to && date > from && date < to) classes.push('in-range');
+    classes.push(date === value ? 'own' : '');
+    cells.push(`<button type="button" class="${classes.join(' ').trim()}" data-date="${date}" aria-pressed="${date === value}" aria-label="${label.format(new Date(`${date}T00:00:00Z`))}">${day}</button>`);
+  }
+  const weekdays = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(day => `<span class="calendar-weekday" aria-hidden="true">${day}</span>`).join('');
+  calendar.element.innerHTML = DOMPurify.sanitize(`<div class="calendar-head"><button type="button" class="calendar-nav" data-step="-1" aria-label="Previous month">${icon('chevronLeft')}</button><span class="calendar-title">${esc(title)}</span><button type="button" class="calendar-nav" data-step="1" aria-label="Next month">${icon('chevronRight')}</button></div><div class="calendar-grid">${weekdays}${cells.join('')}</div>`);
+}
 async function responsesView(id) {
   const endpoint = `/api/forms/${encodeURIComponent(id)}/responses/query`;
   const query = values => api(endpoint, {method:'POST',body:json(values)});
@@ -786,40 +815,49 @@ async function responsesView(id) {
       <div class="popover-wrap"><button class="button icon-button" type="button" aria-label="Email alerts" title="Email alerts" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle>${icon('bell')}</button>
       <div class="popover alerts-popover" role="dialog" aria-label="Email alerts" data-popover-panel hidden>
       <section id="response-alerts" class="response-alerts" aria-labelledby="response-alerts-heading">
-        <div class="response-alerts-top">
-          <div>
-            <h2 id="response-alerts-heading">Email alerts</h2>
-            <p id="alert-configuration" class="muted"></p>
-            <a id="alert-settings-link" href="/workspace" data-nav="/workspace">Workspace settings</a>
-          </div>
+        <div class="alerts-section">
+          <h2 id="response-alerts-heading">Email alerts</h2>
+          <p id="alert-configuration" class="muted"></p>
+          <a id="alert-settings-link" class="alerts-link" href="/workspace" data-nav="/workspace">${icon('settings')}Workspace settings</a>
+        </div>
+        <div class="alerts-section">
           <label class="alert-toggle"><input type="checkbox" id="enable-response-alerts"> Email me about new responses</label>
         </div>
-        <div class="response-alerts-top">
-          <p id="alert-delivery" class="muted" role="status"></p>
-          <button class="button ghost" id="refresh-alert-delivery" type="button">${icon('refresh')}Refresh delivery status</button>
+        <div class="alerts-section alerts-delivery">
+          <div><span class="alerts-label">Delivery status</span><p id="alert-delivery" class="muted" role="status"></p></div>
+          <button class="button icon-button" id="refresh-alert-delivery" type="button" aria-label="Refresh delivery status" title="Refresh delivery status">${icon('refresh')}</button>
         </div>
         <p id="alert-error" class="error" role="alert" hidden></p>
       </section></div></div>
       <button class="button" data-nav="/edit/${esc(form.id)}">${icon('pencil')}Edit form</button>
       <button class="button primary" id="export" type="button">${icon('download')}Export CSV</button>
       </div></section>
-      <form id="response-filters" class="response-filters">
-        <div class="response-filter-fields">
-          <div class="field"><label for="response-search">Search answers</label><div class="input-icon">${icon('search')}<input id="response-search" name="search" type="search" maxlength="200" placeholder="Name, email or answer"></div></div>
-          <div class="field"><label for="response-from">From date (UTC)</label><input id="response-from" name="from" type="date"></div>
-          <div class="field"><label for="response-to">To date (UTC)</label><input id="response-to" name="to" type="date"></div>
-        <div class="response-actions">
-          <button class="button" type="submit">${icon('filter')}Apply filters</button><button class="button ghost" id="clear-response-filters" type="button">${icon('x')}Clear filters</button>
+      <form id="response-filters" class="response-toolbar" novalidate>
+        <div class="toolbar-title">
+          <h2 id="response-heading">Completed responses</h2>
+          <span class="count-pill" id="response-count-pill" aria-hidden="true"></span>
+          <span id="response-count" class="visually-hidden" role="status"></span>
         </div>
+        <div class="toolbar-controls">
+          <label class="visually-hidden" for="response-search">Search answers</label>
+          <div class="input-icon toolbar-search">${icon('search')}<input id="response-search" class="control" name="search" type="search" maxlength="200" placeholder="Search responses"></div>
+          <div class="popover-wrap">
+            <button class="button" type="button" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle>${icon('filter')}Filter<span class="filter-count" data-filter-count aria-hidden="true" hidden></span></button>
+            <div class="popover filter-popover" role="dialog" aria-label="Filter by date" data-popover-panel hidden>
+              <div class="calendar-pair">
+                <div class="calendar-field"><label for="response-from">From date (UTC)</label><input id="response-from" class="control" name="from" type="date"><div class="calendar" data-calendar="response-from"></div></div>
+                <div class="calendar-field"><label for="response-to">To date (UTC)</label><input id="response-to" class="control" name="to" type="date"><div class="calendar" data-calendar="response-to"></div></div>
+              </div>
+              <div class="filter-footer">
+                <button class="button ghost" id="clear-response-filters" type="button">${icon('x')}Clear filters</button>
+                <button class="button primary" type="submit">${icon('check')}Apply</button>
+              </div>
+            </div>
+          </div>
         </div>
       </form>
+      <p id="active-response-filters" class="active-filters" hidden></p>
       <p id="response-error" class="error" role="alert" tabindex="-1" hidden></p>
-      <div class="response-results-bar">
-        <div>
-          <p id="response-count" role="status"></p>
-          <p id="active-response-filters" class="muted"></p>
-        </div>
-      </div>
       <div id="response-results"></div>
       <nav class="response-pagination" aria-label="Response pages" hidden>
         <button class="button" id="previous-response-page" type="button">${icon('chevronLeft')}Previous page</button>
@@ -856,7 +894,13 @@ async function responsesView(id) {
       if (active.search) criteria.push(`Text “${active.search}”`);
       if (active.from) criteria.push(`from ${active.from}`);
       if (active.to) criteria.push(`through ${active.to}`);
-      applied.textContent = filtered ? criteria.join(' · ') : 'Showing all submissions';
+      applied.textContent = criteria.join(' · ');
+      applied.hidden = !filtered;
+      document.querySelector('#response-count-pill').textContent = String(data.total);
+      const dateFilters = [active.from, active.to].filter(Boolean).length;
+      const badge = document.querySelector('[data-filter-count]');
+      badge.textContent = String(dateFilters);
+      badge.hidden = dateFilters === 0;
 
       exportButton.disabled = pending || data.total === 0;
       previous.disabled = pending || page === 1;
@@ -895,14 +939,36 @@ async function responsesView(id) {
         }
       }
     };
+    const calendars = [...filters.querySelectorAll('[data-calendar]')].map(element => ({ element, input: document.getElementById(element.dataset.calendar), view: null }));
+    const drawCalendars = () => calendars.forEach(calendar => drawCalendar(calendar, calendars));
+    for (const calendar of calendars) {
+      calendar.element.addEventListener('click', event => {
+        const step = event.target.closest('[data-step]');
+        const day = event.target.closest('[data-date]');
+        if (step) {
+          const view = new Date(calendar.view);
+          calendar.view = Date.UTC(view.getUTCFullYear(), view.getUTCMonth() + Number(step.dataset.step), 1);
+        } else if (day) {
+          calendar.input.value = calendar.input.value === day.dataset.date ? '' : day.dataset.date;
+        } else return;
+        drawCalendars();
+        calendar.element.querySelector(step ? `[data-step="${step.dataset.step}"]` : `[data-date="${day.dataset.date}"]`)?.focus();
+      });
+      calendar.input.addEventListener('change', () => { calendar.view = null; drawCalendars(); });
+    }
+    drawCalendars();
     filters.addEventListener('submit', event => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(filters));
+      closePopovers();
       load({...values,search:values.search.trim()});
     });
     document.querySelector('#clear-response-filters').onclick = () => {
       if (pending) return;
       filters.reset();
+      calendars.forEach(calendar => { calendar.view = null; });
+      drawCalendars();
+      closePopovers();
       load(emptyFilters);
     };
     previous.onclick = () => load(active, page - 1, true);
@@ -1023,9 +1089,11 @@ const closePopovers = (keep, returnFocus = false) => {
   });
 };
 document.addEventListener('click', event => {
-  const toggle = event.target.closest('[data-popover-toggle]');
+  // The path is fixed at dispatch, so clicks on controls that re-render (calendar days) still count as inside.
+  const path = event.composedPath();
+  const toggle = path.find(node => node.matches?.('[data-popover-toggle]'));
   const panel = toggle?.nextElementSibling;
-  closePopovers(panel ?? event.target.closest('[data-popover-panel]'));
+  closePopovers(panel ?? path.find(node => node.matches?.('[data-popover-panel]')));
   if (!toggle) return;
   const opening = panel.hidden;
   panel.hidden = !opening;
