@@ -258,7 +258,7 @@ app.post('/api/forms', ownerOnly, asyncRoute(async (req, res) => {
   await db.run('INSERT INTO forms (id,title,description,questions,design,created_at,updated_at) VALUES (?,?,?,?,?,?,?)', [id, title, '', '[]', JSON.stringify(defaultDesign), timestamp, timestamp]);
   res.status(201).json(parseForm(await db.get('SELECT * FROM forms WHERE id=?', [id])));
 }));
-const defaultDesign = { primary: '#5366d8', background: '#f7f7f5', text: '#202124', logo: '' };
+const defaultDesign = { primary: '#171717', background: '#ffffff', text: '#171717', logo: '' };
 const questionTypes = new Set(['short', 'email', 'number', 'multiple', 'yesno', 'rating']);
 const isValidDesign = design => {
   if (!design || typeof design !== 'object' || Array.isArray(design)) return false;

@@ -221,6 +221,7 @@ export async function verifyUnconfiguredAlerts({ page, ownerRequest, db, origin 
   assert.equal((await ownerRequest('put', endpoint, { data: { enabled: true } })).status(), 409);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM response_alerts')).rows[0].count, 0);
   await page.goto(origin + '/responses/sample-project-enquiry');
+  await page.getByRole('button', { name: 'Email alerts' }).click();
   await expect(page.getByText('Email delivery is not configured for this workspace.')).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Email me about new responses' })).toBeDisabled();
   await capture(page, 'alerts-desktop-unconfigured');
@@ -269,7 +270,8 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
   await page.getByLabel('Password').fill(ownerPassword);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('heading', { name: 'Your forms' }).waitFor();
-  await page.getByRole('link', { name: 'Workspace settings' }).click();
+  await page.getByRole('button', { name: 'Account menu' }).click();
+  await page.getByRole('menuitem', { name: 'Workspace settings' }).click();
   const mailbox = page.getByLabel('Response alert email (optional)');
   await page.getByLabel('Workspace name').fill('Copper Finch studio');
   await mailbox.fill('invalid');
@@ -304,11 +306,13 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.equal((await ownerRequest('put', endpoint, { data:{enabled:'true'} })).status(), 400);
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`${origin}/responses/${form.id}`);
+    await page.getByRole('button', { name: 'Email alerts' }).click();
     const toggle = page.getByRole('checkbox', { name: 'Email me about new responses' });
     await expect(toggle).not.toBeChecked();
     await toggle.press('Space');
     await expect.poll(async () => (await get()).enabled).toBe(true);
     await page.reload();
+    await page.getByRole('button', { name: 'Email alerts' }).click();
     await expect(toggle).toBeChecked();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
     await capture(page, 'alerts-phone-enabled');
