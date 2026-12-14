@@ -124,6 +124,8 @@ app.post('/api/owner/setup-link', protectMutation, publisherLinkLimit, publisher
   res.json({ message: 'If this is the publisher’s email, you’ll receive a sign-in link.' });
 }));
 
+const maxPendingOwnerSetups = 4;
+let pendingOwnerSetups = 0;
 app.post('/api/owner/setup', protectMutation, loginLimit, publisherAction(async (req, res) => {
   const { password, code } = req.body || {};
   const email = normalizeAddress(req.body?.email);
@@ -132,16 +134,23 @@ app.post('/api/owner/setup', protectMutation, loginLimit, publisherAction(async 
     throw new AppError('Choose a password of 12 to 128 characters.', 400);
   }
   if (typeof code !== 'string' || !code || code.length > 2048) throw new AppError('Open the sign-in link sent to your email.', 401);
-  await updateWorkspaceSettings(async client => {
-    if ((await client.query('SELECT 1 FROM leadform_owner WHERE id=1')).rowCount) {
-      throw new AppError('This workspace already has an owner. Sign in to continue.', 409);
-    }
+  const ownerExists = () => new AppError('This workspace already has an owner. Sign in to continue.', 409);
+  if (await readOwner()) throw ownerExists();
+  if (pendingOwnerSetups >= maxPendingOwnerSetups) throw new AppError('Owner setup is busy. Try again in a moment.', 503);
+  pendingOwnerSetups++;
+  try {
     const uid = await verifyPublisher(email, code);
-    await client.query(
-      'INSERT INTO leadform_owner(id,email,managed_uid,password_hash) VALUES(1,$1,$2,$3)',
-      [email, uid, await hashOwnerPassword(password)],
-    );
-  });
+    const passwordHash = await hashOwnerPassword(password);
+    await updateWorkspaceSettings(async client => {
+      if ((await client.query('SELECT 1 FROM leadform_owner WHERE id=1')).rowCount) throw ownerExists();
+      await client.query(
+        'INSERT INTO leadform_owner(id,email,managed_uid,password_hash) VALUES(1,$1,$2,$3)',
+        [email, uid, passwordHash],
+      );
+    });
+  } finally {
+    pendingOwnerSetups--;
+  }
   ownerSession(req, res);
 }));
 app.post('/api/logout', ownerOnly, (req, res) => req.session.destroy(() => {

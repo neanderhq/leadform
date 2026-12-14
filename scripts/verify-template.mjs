@@ -194,11 +194,14 @@ try {
   publisher.setEmail(ownerEmail);
   Object.assign(process.env, auth.environment);
   const { FIREBASE_AUTH_EMULATOR_HOST, ...authBindings } = auth.runtimeEnvironment;
+  const freshDatabaseUrl = new URL(schemaUrl(runtimeDatabase, freshSchema));
+  freshDatabaseUrl.searchParams.set('application_name', freshSchema);
   await startRuntime({
-    DATABASE_URL: schemaUrl(runtimeDatabase, freshSchema),
+    DATABASE_URL: freshDatabaseUrl.href,
     ...authBindings, NEANDER_AUTH_FIRST_PUBLISHER_URL: publisher.url,
   }, { FIREBASE_AUTH_EMULATOR_HOST });
-  await verifyFirstUse({ browser, origin:origin.origin, ownerEmail, ownerPassword:environment.OWNER_PASSWORD, restart });
+  await verifyFirstUse({ browser, origin:origin.origin, ownerEmail, ownerPassword:environment.OWNER_PASSWORD,
+    restart, publisher, db, schema:freshSchema });
   await stopRuntime();
   await verifyLegacyUpgrade(legacySchema, 'old@example.invalid');
   await verifyLegacyUpgrade(missingRecipientSchema);
