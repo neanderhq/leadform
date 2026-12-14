@@ -268,6 +268,49 @@ export async function startControlledAlertProvider() {
   };
 }
 
+async function verifyApiBudget({ db, origin, anonymous, form, valid }) {
+  const prefixes = ['api', 'apI', 'aPi', 'aPI', 'Api', 'ApI', 'APi', 'API'];
+  const formPath = `/public/forms/${form.id}`;
+  // Give this client its own budget while the browser tests use the runtime.
+  const headers = { 'x-forwarded-for': '192.0.2.8' };
+  const remainingRequests = response => Number(/;\s*r=(\d+)/.exec(response.headers().ratelimit)?.[1]);
+  let remaining = 300;
+  for (const prefix of prefixes) {
+    const session = await anonymous.request.get(`${origin}/${prefix}/session`, { headers });
+    assert.equal(session.status(), 200);
+    assert.equal(remainingRequests(session), --remaining, `/${prefix}/session shares the API budget`);
+    const submission = await anonymous.request.post(`${origin}/${prefix}${formPath}/submit`, { headers, data: valid });
+    assert.equal(submission.status(), 200);
+    assert.equal(remainingRequests(submission), --remaining, `/${prefix} submission shares the API budget`);
+  }
+  for (let index = 0; index < remaining; index++) {
+    const response = await anonymous.request.get(`${origin}/api${formPath}`, { headers });
+    assert.equal(response.status(), 200);
+    await response.dispose();
+  }
+
+  const counts = async () => (await db.query(`
+    SELECT (SELECT count(*) FROM leadform_sessions) AS sessions,
+           (SELECT count(*) FROM responses) AS responses,
+           (SELECT count(*) FROM response_alerts) AS alerts
+  `)).rows[0];
+  const before = await counts();
+  for (const prefix of prefixes) {
+    const session = await fetch(`${origin}/${prefix}/session`, { headers });
+    assert.equal(session.status, 429);
+    assert.equal(session.headers.get('set-cookie'), null);
+    await session.body.cancel();
+    const submission = await fetch(`${origin}/${prefix}${formPath}/submit`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...valid, submissionId: randomUUID() }),
+    });
+    assert.equal(submission.status, 429);
+    await submission.body.cancel();
+  }
+  assert.deepEqual(await counts(), before);
+}
+
 export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, origin, provider, restart, ownerPassword }) {
   await page.goto(origin);
   await page.getByLabel('Password').fill(ownerPassword);
@@ -440,6 +483,9 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     await expect.poll(() => deliveryState(priorRetry)).toEqual({ state:'accepted', attempts:2 });
     await expect.poll(() => deliveryState(priorInterrupted)).toEqual({ state:'unconfirmed', attempts:1 });
     assert.equal(provider.requests.length, 6);
+
+    assert.equal((await ownerRequest('put', endpoint, { data:{enabled:true} })).status(), 200);
+    await verifyApiBudget({ db, origin, anonymous, form, valid });
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
     for (const id of [form.id, other.id]) await ownerRequest('delete', `/api/forms/${id}`);
