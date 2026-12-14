@@ -50,20 +50,19 @@ export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPasswor
 
     const state = await (await owner.request.get(origin + '/api/session')).json();
     const headers = { origin, 'x-csrf-token': state.csrfToken };
-    const secondLink = await owner.request.post(origin + '/api/owner/setup-link', { headers, data: { email: ownerEmail } });
-    assert.equal(secondLink.status(), 200);
-    const secondCode = (await readPublisherLink(ownerEmail))?.oobCode;
-    assert.ok(secondCode && secondCode !== code);
-    await email.fill(ownerEmail);
-    const held = publisher.holdResponses();
     const setupUrl = origin + '/api/owner/setup';
-    const completed = Promise.allSettled([
-      page.waitForResponse(result => result.url() === setupUrl && result.request().method() === 'POST', { timeout: 15_000 }),
-      owner.request.post(setupUrl, { headers, data: { code: secondCode, email: ownerEmail, password: ownerPassword }, timeout: 15_000 }),
-    ]);
+    const postSetup = (email, code, timeout = 15_000) =>
+      owner.request.post(setupUrl, { headers, data: { code, email, password: ownerPassword }, timeout });
+    const setupCapacity = 4;
+    const heldFailures = publisher.holdResponses();
+    const failedSetups = Promise.allSettled(Array.from({ length: setupCapacity }, () =>
+      postSetup('wrong-owner@example.test', code)));
     try {
-      await page.getByRole('button', { name: 'Create owner account' }).click();
-      await expect.poll(() => held.pending, { timeout: 4_000 }).toBe(2);
+      await expect.poll(() => heldFailures.pending, { timeout: 4_000 }).toBe(setupCapacity);
+      const overflow = await postSetup('wrong-owner@example.test', code, 2_000);
+      assert.equal(overflow.status(), 503);
+      assert.deepEqual(await overflow.json(), { error: 'Owner setup is busy. Try again in a moment.' });
+      assert.equal(heldFailures.pending, setupCapacity);
       const { rows: [activity] } = await db.query(`
         SELECT count(*)::int AS connections, count(xact_start)::int AS transactions
         FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1
@@ -74,7 +73,30 @@ export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPasswor
       assert.equal(unrelated.status(), 404);
       assert.deepEqual(await unrelated.json(), { error: 'Form not found' });
     } finally {
-      held.release();
+      heldFailures.release();
+      await failedSetups;
+    }
+    for (const failure of await failedSetups) {
+      if (failure.status === 'rejected') throw failure.reason;
+      assert.equal(failure.value.status(), 403);
+      assert.deepEqual(await failure.value.json(), { error: 'Use the email address you published with in Neander.' });
+    }
+
+    const secondLink = await owner.request.post(origin + '/api/owner/setup-link', { headers, data: { email: ownerEmail } });
+    assert.equal(secondLink.status(), 200);
+    const secondCode = (await readPublisherLink(ownerEmail))?.oobCode;
+    assert.ok(secondCode && secondCode !== code);
+    await email.fill(ownerEmail);
+    const heldVerified = publisher.holdResponses();
+    const completed = Promise.allSettled([
+      page.waitForResponse(result => result.url() === setupUrl && result.request().method() === 'POST', { timeout: 15_000 }),
+      postSetup(ownerEmail, secondCode),
+    ]);
+    try {
+      await page.getByRole('button', { name: 'Create owner account' }).click();
+      await expect.poll(() => heldVerified.pending, { timeout: 4_000 }).toBe(2);
+    } finally {
+      heldVerified.release();
       await completed;
     }
     const setups = await completed;
