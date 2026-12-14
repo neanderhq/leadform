@@ -4,17 +4,32 @@ import { createServer } from 'node:http';
 
 export async function startPublisherFixture(hostname = '127.0.0.1') {
   let email = '';
+  let heldResponses;
   const server = createServer((request, response) => {
     if (request.method !== 'POST' || request.url !== '/cloud/auth/first-publisher') {
       response.writeHead(404).end();
       return;
     }
-    response.writeHead(email ? 200 : 409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ email }));
+    const send = () => response.writeHead(email ? 200 : 409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ email }));
+    if (heldResponses) heldResponses.push(send);
+    else send();
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {
     url: `http://${hostname}:${server.address().port}/cloud/auth/first-publisher`,
     setEmail: (value) => { email = value; },
+    holdResponses() {
+      assert.equal(heldResponses, undefined);
+      const pending = [];
+      heldResponses = pending;
+      return {
+        get pending() { return pending.length; },
+        release() {
+          heldResponses = undefined;
+          for (const send of pending) send();
+        },
+      };
+    },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

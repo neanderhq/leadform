@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
 import { readPublisherLink } from './publisher-fixture.mjs';
 
-export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPassword, restart }) {
+export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPassword, restart, publisher, db, schema }) {
   const captures = process.env.LEADFORM_TEST_CAPTURE_DIR;
   const recordings = process.env.LEADFORM_TEST_VIDEO_DIR;
   const workspace = 'Harbor Studio';
@@ -47,8 +47,45 @@ export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPasswor
     await page.getByLabel('Password', { exact: true }).fill(ownerPassword);
     await page.getByRole('button', { name: 'Create owner account' }).click();
     await expect(page.getByRole('alert')).toContainText('Use the email address you published with in Neander');
+
+    const state = await (await owner.request.get(origin + '/api/session')).json();
+    const headers = { origin, 'x-csrf-token': state.csrfToken };
+    const secondLink = await owner.request.post(origin + '/api/owner/setup-link', { headers, data: { email: ownerEmail } });
+    assert.equal(secondLink.status(), 200);
+    const secondCode = (await readPublisherLink(ownerEmail))?.oobCode;
+    assert.ok(secondCode && secondCode !== code);
     await email.fill(ownerEmail);
-    await page.getByRole('button', { name: 'Create owner account' }).click();
+    const held = publisher.holdResponses();
+    const setupUrl = origin + '/api/owner/setup';
+    const completed = Promise.allSettled([
+      page.waitForResponse(result => result.url() === setupUrl && result.request().method() === 'POST', { timeout: 15_000 }),
+      owner.request.post(setupUrl, { headers, data: { code: secondCode, email: ownerEmail, password: ownerPassword }, timeout: 15_000 }),
+    ]);
+    try {
+      await page.getByRole('button', { name: 'Create owner account' }).click();
+      await expect.poll(() => held.pending, { timeout: 4_000 }).toBe(2);
+      const { rows: [activity] } = await db.query(`
+        SELECT count(*)::int AS connections, count(xact_start)::int AS transactions
+        FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1
+      `, [schema]);
+      assert.ok(activity.connections > 0);
+      assert.equal(activity.transactions, 0);
+      const unrelated = await external.request.get(origin + '/api/public/forms/first-use', { timeout: 2_000 });
+      assert.equal(unrelated.status(), 404);
+      assert.deepEqual(await unrelated.json(), { error: 'Form not found' });
+    } finally {
+      held.release();
+      await completed;
+    }
+    const setups = await completed;
+    const statuses = setups.map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value.status();
+    });
+    assert.deepEqual(statuses.sort((a, b) => a - b), [200, 409]);
+    const { rows: owners } = await db.query(`SELECT email FROM ${schema}.leadform_owner`);
+    assert.deepEqual(owners, [{ email: ownerEmail }]);
+    await page.goto(origin);
     await expect(page.getByRole('heading', { name: 'Set up your workspace' })).toBeVisible();
     await snap(page, 'first-use-desktop-setup');
     await page.setViewportSize({ width: 375, height: 812 });
