@@ -126,15 +126,25 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         ('old-queued','{"to":["old@example.invalid"]}','queued',0,NULL),
         ('old-uncertain','{"to":["old@example.invalid"]}','sending',1,NULL);
     `);
+    const legacyAnswers = String.raw`{"notes":"Fictional \u0000\ud800archive\uDC00 \uD83C\udf3f \\u0000"}`;
+    const repairedAnswers = String.raw`{"notes":"Fictional archive \uD83C\udf3f \\u0000"}`;
+    await legacyDb.query(`
+      INSERT INTO responses (id,form_id,answers,submitted_at)
+      VALUES ('old-archive','legacy-form',$1,'2026-11-19')
+    `, [legacyAnswers]);
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
+    const responsesAfter = responsesBefore.rows.map(row => row.id === 'old-archive' ? { ...row, answers: repairedAnswers } : row);
+    const checkStoredResponses = async () => {
+      assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesAfter);
+    };
     await startRuntime({
       ...provider.config,
       DATABASE_URL: schemaUrl(runtimeDatabase, schema),
       ...(authorizedRecipient ? { LEADFORM_ALERT_TO: authorizedRecipient } : {}),
     }, provider.sdkEnvironment(providerHostname));
     assert.deepEqual((await legacyDb.query('SELECT id,title,published_snapshot FROM forms')).rows, before.rows);
-    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
+    await checkStoredResponses();
     const optIn = () => legacyDb.query('SELECT alerts_enabled,alerts_recipient_revision FROM forms');
     assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
     assert.deepEqual((await legacyDb.query('SELECT alert_recipient FROM leadform_workspace')).rows,
@@ -153,17 +163,37 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         headers: { origin: origin.origin, 'x-csrf-token': state.csrfToken },
         data: { username: 'admin', password: environment.OWNER_PASSWORD },
       }));
+      const page = await owner.newPage();
+      await page.goto(origin.origin + '/responses/legacy-form');
+      const search = page.getByRole('searchbox', { name: 'Search answers' });
+      await search.fill('Existing notes');
+      await search.press('Enter');
+      await expect(page.locator('#response-count')).toHaveText('1 matching response');
+      await expect(page.getByRole('cell', { name: 'Existing notes' })).toBeVisible();
+      const downloading = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Export CSV' }).click();
+      const csv = await readFile(await (await downloading).path(), 'utf8');
+      assert.deepEqual(csv.split('\r\n'), ['\uFEFF"Submitted","Notes"', '"2026-11-16","Existing notes"']);
     } finally { await owner.close(); }
-    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
-    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
-    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
-    const response = await fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
+    const submit = notes => fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
       method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({
-        version:1, submissionId:randomUUID(), answers:{ notes:'Fictional submission after upgrade' },
+        version:1, submissionId:randomUUID(), answers:{ notes },
       }),
     });
+    for (const character of ['\0', '\ud800', '\udc00']) {
+      const rejected = await submit(`Fictional ${character} note`);
+      assert.equal(rejected.status, 400);
+      const error = await rejected.json();
+      assert.equal(error.questionId, 'notes');
+      assert.ok(error.error);
+    }
+    await checkStoredResponses();
+    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
+    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
+    const response = await submit('Fictional submission after upgrade 🌿');
     assert.equal(response.status, 200);
-    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 4);
+    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, responsesAfter.length + 1);
+    console.log('Response answer validation and legacy upgrade verified with owner search and filtered CSV export.');
     if (authorizedRecipient) {
       await expect.poll(() => provider.requests.length).toBe(1);
       assert.deepEqual(provider.requests[0].Destination.ToAddresses, [authorizedRecipient]);
