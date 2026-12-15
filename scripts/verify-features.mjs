@@ -26,7 +26,8 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
   ];
   const form = await createPublished(ownerRequest, 'Copper Finch responses', questions);
   const other = await createPublished(ownerRequest, 'Other form', questions);
-  const endpoint = `/api/forms/${form.id}/responses/query`;
+  const legacyEndpoint = `/api/forms/${form.id}/responses`;
+  const endpoint = legacyEndpoint + '/query';
   const start = '2025-04-10';
   const final = '2025-04-11';
   const addResponse = (formId, stamp, message, extra) => db.query(
@@ -46,7 +47,7 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
     const filters = { search: 'cOpPeR % fInCh', from: start, to: final };
     const query = async (data, status = 200) => {
       const response = await ownerRequest('post', endpoint, { data });
-      assert.equal(response.status(), status, await response.text());
+      assert.equal(response.status(), status);
       return response.json();
     };
     const first = await query(filters);
@@ -106,11 +107,71 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
     await expect(search).toBeEmpty();
     await expect(page.getByLabel('From date (UTC)')).toBeEmpty();
     await expect(page.locator('#response-count')).toHaveText('24 completed responses');
+
+    const bulkDate = '2025-04-08';
+    const bulkId = n => `${form.id}-bulk-${String(n).padStart(3, '0')}`;
+    await db.query(`
+      INSERT INTO responses (id, form_id, answers, submitted_at)
+      SELECT $1 || '-bulk-' || lpad(n::text, 3, '0'), $1,
+             json_build_object('message', 'Fictional bulk response')::text, $2
+      FROM generate_series(1, 500) AS fixture(n)
+    `, [form.id, bulkDate + 'T00:00:00.000Z']);
+
+    const readLegacy = async (suffix, status = 200) => {
+      const response = await ownerRequest('get', legacyEndpoint + suffix);
+      assert.equal(response.status(), status);
+      return response.json();
+    };
+    const legacyFirst = await readLegacy('');
+    const legacySecond = await readLegacy('?page=2');
+    assert.equal(legacyFirst.pageSize, 20);
+    assert.equal(legacyFirst.hasMore, true);
+    assert.equal(legacySecond.hasMore, true);
+    assert.equal(legacyFirst.responses.length, 20);
+    assert.equal(legacySecond.responses.length, 20);
+    assert.deepEqual(legacyFirst.responses, (await query({})).responses);
+    assert.deepEqual(legacySecond.responses, (await query({ page: 2 })).responses);
+    const legacyLast = await readLegacy('?page=27');
+    assert.equal(legacyLast.hasMore, false);
+    assert.deepEqual(legacyLast.responses.map(row => row.id), [4, 3, 2, 1].map(bulkId));
+    const legacyEmpty = await readLegacy('?page=28');
+    assert.equal(legacyEmpty.hasMore, false);
+    assert.deepEqual(legacyEmpty.responses, []);
+    await readLegacy('?page=0', 400);
+    await readLegacy('?page=1&page=2', 400);
+
+    const bulkFilters = { from: bulkDate, to: bulkDate, search: 'fictional bulk' };
+    const bulk = await query({ ...bulkFilters, exportAll: true });
+    assert.equal(bulk.total, 500);
+    assert.deepEqual(bulk.responses.map(row => row.id), Array.from({ length: 500 }, (_, n) => bulkId(500 - n)));
+    assert.deepEqual((await query({ ...filters, exportAll: true })).responses, full.responses);
+    const empty = await query({ search: 'No matching fixture', exportAll: true });
+    assert.equal(empty.total, 0);
+    assert.deepEqual(empty.responses, []);
+    const tooMany = await query({ exportAll: true }, 413);
+    assert.deepEqual(Object.keys(tooMany), ['error']);
+    assert.match(tooMany.error, /limited to 500 responses.*Narrow your search or date range/);
+    await page.reload();
+    await expect(page.locator('#response-count')).toHaveText('524 completed responses');
+    await page.getByRole('button', { name: 'Export CSV' }).press('Enter');
+    await expect(page.locator('#response-error')).toHaveText(tooMany.error);
+    await expect(page.locator('#response-error')).toBeFocused();
+
+    // Keep the row count below the cap while exceeding the byte budget with fictional answers.
+    const largeDate = '2025-04-07';
+    await db.query(`
+      INSERT INTO responses (id, form_id, answers, submitted_at)
+      SELECT $1 || '-large-' || n::text, $1,
+             json_build_object('message', repeat('é', 8000), 'extra', repeat('é', 8000))::text, $2
+      FROM generate_series(1, 270) AS fixture(n)
+    `, [form.id, largeDate + 'T00:00:00.000Z']);
+    const tooLarge = await query({ from: largeDate, to: largeDate, exportAll: true }, 413);
+    assert.deepEqual(tooLarge, tooMany);
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
     for (const id of [form.id, other.id]) await ownerRequest('delete', `/api/forms/${id}`);
   }
-  console.log('Response filters verified: literal search, UTC boundaries, multiple pages, CSV protections, reload/reset, keyboard and owner/form boundaries.');
+  console.log('Response filters verified: literal search, UTC boundaries, legacy pagination, CSV ordering and size limits, reload/reset, keyboard and owner/form boundaries.');
 }
 
 export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page }) {

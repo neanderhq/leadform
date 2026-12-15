@@ -362,15 +362,38 @@ app.delete('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
   const result = await db.run('DELETE FROM forms WHERE id=?', [req.params.id]);
   result.changes ? res.json({ ok: true }) : res.status(404).json({ error: 'Form not found' });
 }));
-app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
-  const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
-  if (!form) return res.status(404).json({ error: 'Form not found' });
-  const responses = await db.all('SELECT id,answers,submitted_at FROM responses WHERE form_id=? ORDER BY submitted_at DESC', [req.params.id]);
-  res.json({ questions: form.published_snapshot?.questions ?? [], responses: responses.map(r => ({ id: r.id, answers: JSON.parse(r.answers), submittedAt: r.submitted_at })) });
-}));
-
 
 const responsePageSize = 20;
+const responseExportMaxRows = 500;
+const responseExportMaxMiB = 8;
+const responseExportMaxBytes = responseExportMaxMiB * 1024 * 1024;
+const validResponsePage = page => Number.isSafeInteger(page) && page >= 1 && page <= 1000000;
+const formatResponse = row => ({ id: row.id, answers: JSON.parse(row.answers), submittedAt: row.submitted_at });
+
+app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
+  const { page: rawPage = '1' } = req.query;
+  const page = typeof rawPage === 'string' && /^[1-9]\d*$/.test(rawPage) ? Number(rawPage) : NaN;
+  if (!validResponsePage(page)) {
+    return res.status(400).json({ error: 'Invalid response page.' });
+  }
+  const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
+  if (!form) return res.status(404).json({ error: 'Form not found' });
+  const rows = await db.all(`
+    SELECT r.id, r.answers, r.submitted_at
+    FROM (
+      SELECT id, submitted_at FROM responses WHERE form_id=?
+      ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
+    ) AS response_page JOIN responses r USING (id)
+    ORDER BY response_page.submitted_at DESC, response_page.id DESC
+  `, [req.params.id, responsePageSize + 1, (page - 1) * responsePageSize]);
+  res.json({
+    questions: form.published_snapshot?.questions ?? [],
+    responses: rows.slice(0, responsePageSize).map(formatResponse),
+    pageSize: responsePageSize,
+    hasMore: rows.length > responsePageSize,
+  });
+}));
+
 const isUtcDay = value => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
   const date = new Date(value + 'T00:00:00.000Z');
@@ -386,7 +409,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
     return res.status(400).json({ error: 'Enter valid UTC dates.' });
   }
   if (from && to && from > to) return res.status(400).json({ error: 'End date must be on or after start date.' });
-  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000 || typeof exportAll !== 'boolean') {
+  if (!validResponsePage(page) || typeof exportAll !== 'boolean') {
     return res.status(400).json({ error: 'Invalid response page.' });
   }
 
@@ -409,19 +432,46 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
     where.push('EXISTS (SELECT 1 FROM jsonb_each_text(r.answers::jsonb) answer WHERE strpos(lower(answer.value),lower(?))>0)');
     params.push(term);
   }
-  const result = await db.get(`
-    WITH matching AS (SELECT r.id, r.answers, r.submitted_at FROM responses r WHERE ${where.join(' AND ')}),
+  const matching = `SELECT r.id, r.submitted_at FROM responses r WHERE ${where.join(' AND ')}`;
+  const questions = form.published_snapshot?.questions ?? [];
+  if (exportAll) {
+    // Check both limits on the same snapshot before sending answer data to Node.
+    const rows = await db.all(`
+      WITH candidates AS MATERIALIZED (${matching} ORDER BY r.submitted_at DESC, r.id DESC LIMIT ?),
+           export_size AS (
+             SELECT count(*)::int AS total, COALESCE(sum(octet_length(r.answers)), 0) AS bytes
+             FROM candidates JOIN responses r USING (id)
+           )
+      SELECT export_size.total, export_size.bytes, r.id, r.answers, r.submitted_at
+      FROM export_size
+      LEFT JOIN candidates c ON export_size.total<=? AND export_size.bytes<=?
+      LEFT JOIN responses r ON r.id=c.id
+      ORDER BY c.submitted_at DESC, c.id DESC
+    `, [...params, responseExportMaxRows + 1, responseExportMaxRows, responseExportMaxBytes]);
+    const { total, bytes } = rows[0];
+    if (total > responseExportMaxRows || Number(bytes) > responseExportMaxBytes) {
+      return res.status(413).json({
+        error: `CSV exports are limited to ${responseExportMaxRows} responses and ${responseExportMaxMiB} MiB of answer data. Narrow your search or date range and try again.`,
+      });
+    }
+    return res.json({ questions, responses: total ? rows.map(formatResponse) : [], total, pageSize: responsePageSize });
+  }
+
+  const rows = await db.all(`
+    WITH matching AS NOT MATERIALIZED (${matching}),
          response_page AS (
-           SELECT * FROM matching ORDER BY submitted_at DESC, id DESC ${exportAll ? '' : 'LIMIT ? OFFSET ?'}
+           SELECT * FROM matching ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
          )
-    SELECT (SELECT count(*)::int FROM matching) AS total,
-           COALESCE(json_agg(response_page ORDER BY submitted_at DESC, id DESC), '[]') AS rows
-    FROM response_page
-  `, exportAll ? params : [...params, responsePageSize, (page - 1) * responsePageSize]);
+    SELECT response_count.total, r.id, r.answers, r.submitted_at
+    FROM (SELECT count(*)::int AS total FROM matching) AS response_count
+    LEFT JOIN response_page p ON true
+    LEFT JOIN responses r ON r.id=p.id
+    ORDER BY p.submitted_at DESC, p.id DESC
+  `, [...params, responsePageSize, (page - 1) * responsePageSize]);
   res.json({
-    questions: form.published_snapshot?.questions ?? [],
-    responses: result.rows.map(row => ({ id: row.id, answers: JSON.parse(row.answers), submittedAt: row.submitted_at })),
-    total: result.total,
+    questions,
+    responses: rows[0].id === null ? [] : rows.map(formatResponse),
+    total: rows[0].total,
     pageSize: responsePageSize,
   });
 }));
