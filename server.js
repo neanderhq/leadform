@@ -164,11 +164,10 @@ app.get('/api/session', asyncRoute(async (req, res) => {
     showDefaults: false, csrfToken: req.session.csrfToken });
 }));
 
-async function updateWorkspaceSettings(work) {
+async function inTransaction(work) {
   const client = await pgPool.connect();
   try {
     await client.query('BEGIN');
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('leadform-workspace-settings'))");
     const result = await work(client);
     await client.query('COMMIT');
     return result;
@@ -178,6 +177,13 @@ async function updateWorkspaceSettings(work) {
   } finally {
     client.release();
   }
+}
+
+function updateWorkspaceSettings(work) {
+  return inTransaction(async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('leadform-workspace-settings'))");
+    return work(client);
+  });
 }
 
 async function adoptLegacyOwner(password) {
@@ -502,12 +508,96 @@ const validate = (question, answer) => {
   if (question.type === 'rating' && !['1', '2', '3', '4', '5'].includes(String(answer))) return 'Please choose a rating from 1 to 5';
   return null;
 };
+const maxAnswerBytes = 16 * 1024;
+const maxResponseBytes = 64 * 1024;
+const formHourlyLimit = 100;
+const workspaceHourlyLimit = 300;
+const alertHourlyLimit = 20;
+const formChanged = { status: 409, error: 'This form changed while you were answering. Reload to use the current version.' };
+
+async function savePublicResponse({ form, token, responseId, answers, oversizedAnswer }) {
+  return inTransaction(async client => {
+    // Keep the publication stable and serialize replays for this form.
+    const { rows: [current] } = await client.query(
+      "SELECT published_snapshot->>'version' AS version FROM forms WHERE id=$1 FOR NO KEY UPDATE", [form.id],
+    );
+    const findReplay = async () => {
+      if (!token) return null;
+      const { rows: [previous] } = await client.query(
+        'SELECT answers FROM responses WHERE id=$1 AND form_id=$2', [responseId, form.id],
+      );
+      if (!previous) return null;
+      return previous.answers === answers
+        ? { status: 200 }
+        : { status: 409, error: 'This submission was already received with different answers.' };
+    };
+    const replay = await findReplay();
+    if (replay) return replay;
+    if (current?.version !== String(form.version)) return formChanged;
+    if (oversizedAnswer !== undefined) {
+      return { status: 413, error: 'An answer exceeds 16 KiB. Shorten it and try again.', questionId: oversizedAnswer };
+    }
+    if (Buffer.byteLength(answers) > maxResponseBytes) {
+      return { status: 413, error: 'Your answers exceed 64 KiB in total. Shorten them and try again.' };
+    }
+
+    // The schema is one workspace. Serialize admission across all its app instances.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema()::text), hashtext('leadform-public-submissions'))");
+    const { rows: [{ epoch_seconds }] } = await client.query(
+      'SELECT floor(extract(epoch FROM statement_timestamp()))::bigint AS epoch_seconds',
+    );
+    const seconds = Number(epoch_seconds);
+    const windowHour = Math.floor(seconds / 3600);
+    const formScope = 'form:' + form.id;
+    const scopes = ['workspace', formScope, 'alerts'];
+    const { rows: budgets } = await client.query(
+      'SELECT scope, used FROM leadform_submission_budgets WHERE scope=ANY($1::text[]) AND window_hour=$2',
+      [scopes, windowHour],
+    );
+    const used = new Map(budgets.map(({ scope, used }) => [scope, used]));
+    if ((used.get(formScope) ?? 0) >= formHourlyLimit || (used.get('workspace') ?? 0) >= workspaceHourlyLimit) {
+      return { status: 429, error: 'The submission limit has been reached. Try again later.', retryAfter: 3600 - seconds % 3600 };
+    }
+
+    const { rows: [saved] } = await client.query(`
+      WITH saved AS (
+        INSERT INTO responses (id,form_id,answers,submitted_at)
+        VALUES ($1,$2,$3,$4)
+        ON CONFLICT (id) DO NOTHING
+        RETURNING id, form_id
+      ), queued AS (
+        INSERT INTO response_alerts (response_id,payload,available_at)
+        SELECT saved.id, delivery.binding || jsonb_build_object(
+          'recipient',w.alert_recipient,'recipient_revision',w.recipient_revision,'form_id',saved.form_id
+        ), now()+interval '5 seconds'
+        FROM saved JOIN forms f ON f.id=saved.form_id
+        JOIN leadform_workspace w ON w.id=1 AND w.recipient_revision=f.alerts_recipient_revision
+        CROSS JOIN (SELECT $5::jsonb AS binding) delivery
+        WHERE f.alerts_enabled AND w.alert_recipient IS NOT NULL AND delivery.binding IS NOT NULL
+        RETURNING response_id
+      )
+      SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
+    `, [responseId, form.id, answers, now(),
+      alerts.binding && (used.get('alerts') ?? 0) < alertHourlyLimit ? JSON.stringify(alerts.binding) : null]);
+    if (!saved.id) return (await findReplay()) ?? formChanged;
+
+    const charged = saved.queued ? scopes : ['workspace', formScope];
+    await client.query(`
+      INSERT INTO leadform_submission_budgets AS budget (scope, form_id, window_hour, used)
+      SELECT scope, CASE WHEN scope=$2 THEN $3::text END, $4, 1 FROM unnest($1::text[]) AS scopes(scope)
+      ON CONFLICT (scope) DO UPDATE SET window_hour=EXCLUDED.window_hour,
+        used=CASE WHEN budget.window_hour=EXCLUDED.window_hour THEN budget.used+1 ELSE 1 END
+    `, [charged, formScope, form.id, windowHour]);
+    return { status: 200, queued: saved.queued };
+  });
+}
+
 app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   const form = await publicForm(req.params.id);
   if (!form) return res.status(404).json({ error: 'Form not found' });
   const requestedVersion = req.body?.version;
   if (requestedVersion !== undefined && requestedVersion !== form.version) {
-    return res.status(409).json({ error: 'This form changed while you were answering. Reload to use the current version.' });
+    return res.status(formChanged.status).json({ error: formChanged.error });
   }
   const questions = form.questions;
   if (!questions.length) return res.status(400).json({ error: 'This form has no questions' });
@@ -516,13 +606,18 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   const path = pathForAnswers(questions, incoming);
   if (!path.length && questions.length) return res.status(400).json({ error: 'Form is not complete' });
   const cleaned = {};
+  let oversizedAnswer;
   for (const id of path) {
     const question = questions.find(item => item.id === id);
     if (!question) continue;
     const answer = incoming[id];
     const error = validate(question, answer);
     if (error) return res.status(400).json({ error, questionId: id });
-    if (answer !== undefined && answer !== null) cleaned[id] = String(answer);
+    if (answer !== undefined && answer !== null) {
+      const value = String(answer);
+      if (Buffer.byteLength(value) > maxAnswerBytes) oversizedAnswer ??= id;
+      cleaned[id] = value;
+    }
   }
   if (path.at(-1) && nextId(questions.find(item => item.id === path.at(-1)), cleaned[path.at(-1)], questions, questions.findIndex(q => q.id === path.at(-1))) !== null) return res.status(400).json({ error: 'Form is not complete' });
   const token = req.body?.submissionId;
@@ -533,34 +628,13 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
     ? crypto.createHash('sha256').update(JSON.stringify([form.id, token.toLowerCase()])).digest('hex')
     : crypto.randomUUID();
   const answers = JSON.stringify(cleaned);
-  const saved = await db.get(`
-    WITH saved AS (
-      INSERT INTO responses (id,form_id,answers,submitted_at)
-      SELECT ?, id, ?, ? FROM forms WHERE id=? AND published_snapshot->>'version'=?
-      ON CONFLICT (id) DO NOTHING
-      RETURNING id, form_id
-    ), queued AS (
-      INSERT INTO response_alerts (response_id,payload,available_at)
-      SELECT saved.id, delivery.binding || jsonb_build_object(
-        'recipient',w.alert_recipient,'recipient_revision',w.recipient_revision,'form_id',saved.form_id
-      ), now()+interval '5 seconds'
-      FROM saved JOIN forms f ON f.id=saved.form_id
-      JOIN leadform_workspace w ON w.id=1 AND w.recipient_revision=f.alerts_recipient_revision
-      CROSS JOIN (SELECT ?::jsonb AS binding) delivery
-      WHERE f.alerts_enabled AND w.alert_recipient IS NOT NULL AND delivery.binding IS NOT NULL
-      RETURNING response_id
-    )
-    SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
-  `, [responseId, answers, now(), form.id, String(form.version), alerts.binding ? JSON.stringify(alerts.binding) : null]);
-  if (!saved.id) {
-    const replay = token && await db.get('SELECT answers FROM responses WHERE id=? AND form_id=?', [responseId, form.id]);
-    if (replay) return replay.answers === answers
-      ? res.json({ ok: true })
-      : res.status(409).json({ error: 'This submission was already received with different answers.' });
-    return res.status(409).json({ error: 'This form changed while you were answering. Reload to use the current version.' });
+  const { status, error, questionId, retryAfter, queued } = await savePublicResponse({ form, token, responseId, answers, oversizedAnswer });
+  if (error) {
+    if (retryAfter !== undefined) res.set('Retry-After', String(retryAfter));
+    return res.status(status).json({ error, questionId });
   }
   // Keep the first send in the request. The queue can pick it up if the request exits early.
-  if (saved.queued) await alerts.processQueue(saved.queued);
+  if (queued) await alerts.processQueue(queued);
   res.json({ ok: true });
 }));
 

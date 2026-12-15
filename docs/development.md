@@ -66,7 +66,13 @@ and the owner confirms the current workspace mailbox before each affected form
 resumes. Previous delivery receipts do not authorize a recipient. Accepted
 legacy history is preserved and outstanding legacy jobs are closed.
 
-Each accepted submission queues a private Results link with no answer data.
+Public forms accept up to 100 new responses per form and 300 per workspace
+in each UTC clock hour. Answers are limited to 16 KiB each and 64 KiB for
+the stored JSON response. Replaying a saved submission uses no additional budget.
+
+Up to 20 new email alerts per workspace can be queued in each UTC clock hour.
+Each alert contains a private Results link with no answer data. Leadform still
+saves admissible responses when the alert cap is reached.
 The server resumes queued work while the process is active. Definite throttles
 are retried up to five times in 23 hours. A provider request with an uncertain
 result is reported as unconfirmed and is not automatically retried, including
