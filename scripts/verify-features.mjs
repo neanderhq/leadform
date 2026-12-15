@@ -311,6 +311,95 @@ async function verifyApiBudget({ db, origin, anonymous, form, valid }) {
   assert.deepEqual(await counts(), before);
 }
 
+async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, provider }) {
+  const questions = Array.from({ length: 4 }, (_, index) => ({
+    id: 'note' + index, type: 'short', title: 'Note ' + index, required: false,
+  }));
+  const forms = [];
+  const { rows: previousBudgets } = await db.query(
+    "SELECT scope, window_hour, used FROM leadform_submission_budgets WHERE scope IN ('workspace','alerts')",
+  );
+  const setBudget = (scope, used, formId = null, hoursAgo = 0) => db.query(`
+    INSERT INTO leadform_submission_budgets (scope, form_id, window_hour, used)
+    VALUES ($1,$2,floor(extract(epoch FROM statement_timestamp()) / 3600)::bigint - $4::bigint,$3)
+    ON CONFLICT (scope) DO UPDATE SET window_hour=EXCLUDED.window_hour, used=EXCLUDED.used
+  `, [scope, formId, used, hoursAgo]);
+  let client = 20;
+  const request = (form, answers = { note0: 'Fictional response ' + randomUUID() }) => ({
+    url: `${origin}/api/public/forms/${form.id}/submit`,
+    data: { answers, version: form.published_version, submissionId: randomUUID() },
+  });
+  const post = ({ url, data }) => anonymous.request.post(url, {
+    data, headers: { 'x-forwarded-for': '192.0.2.' + client++ },
+  });
+  const stored = async () => (await db.query(`
+    SELECT r.answers, a.response_id IS NOT NULL AS alerted
+    FROM responses r LEFT JOIN response_alerts a ON a.response_id=r.id
+    WHERE r.form_id=ANY($1::text[]) ORDER BY r.id
+  `, [forms.map(form => form.id)])).rows;
+
+  try {
+    for (const title of ['Copper Finch intake', 'Copper Finch feedback']) {
+      const form = await createPublished(ownerRequest, title, questions);
+      forms.push(form);
+      assert.equal((await ownerRequest('put', `/api/forms/${form.id}/alerts`, { data: { enabled: true } })).status(), 200);
+    }
+    const [first, second] = forms;
+    const oversized = await post(request(first, { note0: 'é'.repeat(8193) }));
+    assert.equal(oversized.status(), 413);
+    assert.equal((await oversized.json()).questionId, 'note0');
+    const tooLarge = Object.fromEntries(questions.map(({ id }) => [id, 'é'.repeat(8192)]));
+    assert.equal((await post(request(first, tooLarge))).status(), 413);
+    assert.deepEqual(await stored(), []);
+
+    // Leave one slot for this form and one alert slot across both forms.
+    const sentBefore = provider.requests.length;
+    provider.responses.push({ status: 200, body: { MessageId: 'controlled-budget-accepted' } });
+    await setBudget('workspace', 1);
+    await setBudget('form:' + first.id, 99, first.id);
+    await setBudget('alerts', 19);
+    const formRequests = [request(first), request(first), request(second)];
+    const formReplies = await Promise.all(formRequests.map(post));
+    assert.deepEqual(formReplies.slice(0, 2).map(reply => reply.status()).sort(), [200, 429]);
+    assert.equal(formReplies[2].status(), 200);
+    const accepted = formRequests.filter((_input, index) => formReplies[index].ok());
+    const assertStored = async () => {
+      const rows = await stored();
+      assert.deepEqual(rows.map(row => row.answers).sort(), accepted.map(input => JSON.stringify(input.data.answers)).sort());
+      assert.equal(rows.filter(row => row.alerted).length, 1);
+    };
+    await assertStored();
+    await expect.poll(() => provider.requests.length).toBe(sentBefore + 1);
+
+    // A previous-hour form budget has expired. Both forms now compete for the last workspace slot.
+    await setBudget('form:' + first.id, 100, first.id, 1);
+    await setBudget('alerts', 20);
+    await setBudget('workspace', 299);
+    const workspaceRequests = [request(first), request(second)];
+    const workspaceReplies = await Promise.all(workspaceRequests.map(post));
+    assert.deepEqual(workspaceReplies.map(reply => reply.status()).sort(), [200, 429]);
+    const retryAfter = Number(workspaceReplies.find(reply => reply.status() === 429).headers()['retry-after']);
+    assert.ok(retryAfter >= 1 && retryAfter <= 3600);
+    accepted.push(workspaceRequests[workspaceReplies.findIndex(reply => reply.ok())]);
+    await assertStored();
+
+    assert.deepEqual((await Promise.all(accepted.map(post))).map(reply => reply.status()), [200, 200, 200]);
+    const replay = accepted[0];
+    assert.equal((await post({ ...replay, data: { ...replay.data, answers: { note0: 'Changed response' } } })).status(), 409);
+    await assertStored();
+    assert.equal(provider.requests.length, sentBefore + 1);
+    assert.equal(provider.responses.length, 0);
+  } finally {
+    for (const form of forms) await ownerRequest('delete', `/api/forms/${form.id}`);
+    await db.query("DELETE FROM leadform_submission_budgets WHERE scope IN ('workspace','alerts')");
+    for (const budget of previousBudgets) {
+      await db.query('INSERT INTO leadform_submission_budgets (scope,window_hour,used) VALUES ($1,$2,$3)',
+        [budget.scope, budget.window_hour, budget.used]);
+    }
+  }
+  console.log('Shared submission budgets verified: UTF-8 and stored JSON limits, concurrent form and workspace admission, alert suppression, and side-effect-free replay.');
+}
+
 export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, origin, provider, restart, ownerPassword }) {
   await page.goto(origin);
   await page.getByLabel('Password').fill(ownerPassword);
@@ -486,6 +575,7 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
 
     assert.equal((await ownerRequest('put', endpoint, { data:{enabled:true} })).status(), 200);
     await verifyApiBudget({ db, origin, anonymous, form, valid });
+    await verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, provider });
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
     for (const id of [form.id, other.id]) await ownerRequest('delete', `/api/forms/${id}`);
