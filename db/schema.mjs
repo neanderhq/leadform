@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
+import { enforceResponseAnswers } from './schema/006-response-answers.mjs';
 
-// Startup and seed use the same versioned schema, including the session store.
+// Startup and seed use the same versioned migrations, including the session store.
 // The deployed app already initializes its schema at startup. Preserve that path
 // rather than claiming a migration profile the shared publisher does not support.
 export async function initializeSchema(pool) {
@@ -11,6 +12,7 @@ export async function initializeSchema(pool) {
     for (const name of ['001-initial.sql', '002-form-publication.sql', '003-response-alerts.sql', '004-workspace.sql', '005-owner-account.sql']) {
       await client.query(await readFile(new URL(`./schema/${name}`, import.meta.url), 'utf8'));
     }
+    await enforceResponseAnswers(client);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

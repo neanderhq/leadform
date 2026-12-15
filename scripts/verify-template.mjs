@@ -126,15 +126,24 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         ('old-queued','{"to":["old@example.invalid"]}','queued',0,NULL),
         ('old-uncertain','{"to":["old@example.invalid"]}','sending',1,NULL);
     `);
+    const unsupportedCharacters = [String.fromCharCode(0), String.fromCharCode(0xd800), String.fromCharCode(0xdc00)];
+    const preservedText = 'Fictional notes with a literal \\u0000 and a 🐦';
+    const repairedNotes = preservedText + ' ' + '\ufffd'.repeat(unsupportedCharacters.length);
+    const compatibleAnswers = JSON.stringify({ notes: repairedNotes });
+    await legacyDb.query(
+      'INSERT INTO responses (id,form_id,answers,submitted_at) VALUES ($1,$2,$3,$4)',
+      ['old-notes', 'legacy-form', JSON.stringify({ notes: preservedText + ' ' + unsupportedCharacters.join('') }), '2026-11-19'],
+    );
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
+    const migratedResponses = responsesBefore.rows.map(row => row.id === 'old-notes' ? { ...row, answers: compatibleAnswers } : row);
     await startRuntime({
       ...provider.config,
       DATABASE_URL: schemaUrl(runtimeDatabase, schema),
       ...(authorizedRecipient ? { LEADFORM_ALERT_TO: authorizedRecipient } : {}),
     }, provider.sdkEnvironment(providerHostname));
     assert.deepEqual((await legacyDb.query('SELECT id,title,published_snapshot FROM forms')).rows, before.rows);
-    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
+    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, migratedResponses);
     const optIn = () => legacyDb.query('SELECT alerts_enabled,alerts_recipient_revision FROM forms');
     assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
     assert.deepEqual((await legacyDb.query('SELECT alert_recipient FROM leadform_workspace')).rows,
@@ -153,17 +162,38 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         headers: { origin: origin.origin, 'x-csrf-token': state.csrfToken },
         data: { username: 'admin', password: environment.OWNER_PASSWORD },
       }));
+      if (authorizedRecipient) {
+        const results = await owner.newPage();
+        await results.goto(origin.origin + '/responses/legacy-form');
+        const search = results.getByRole('searchbox', { name: 'Search answers' });
+        await search.fill('notes');
+        await search.press('Enter');
+        await expect(results.locator('#response-count')).toHaveText('2 matching responses');
+        const downloading = results.waitForEvent('download');
+        await results.getByRole('button', { name: 'Export CSV' }).click();
+        const csv = await readFile(await (await downloading).path(), 'utf8');
+        assert.ok(csv.includes('Existing notes'));
+        assert.ok(csv.includes(repairedNotes));
+        assert.equal(csv.split('\r\n').length, 3);
+      }
     } finally { await owner.close(); }
-    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
-    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
-    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
-    const response = await fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
+    const submit = notes => fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
       method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({
-        version:1, submissionId:randomUUID(), answers:{ notes:'Fictional submission after upgrade' },
+        version:1, submissionId:randomUUID(), answers:{ notes },
       }),
     });
+    for (const character of unsupportedCharacters) {
+      const rejected = await submit('Fictional note ' + character);
+      assert.equal(rejected.status, 400);
+      assert.deepEqual(await rejected.json(), { error:'This answer contains unsupported characters', questionId:'notes' });
+    }
+    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, migratedResponses);
+    console.log('Response answers verified: incompatible characters return a field error without saving, and migrated notes remain searchable and exportable.');
+    assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
+    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
+    const response = await submit(preservedText);
     assert.equal(response.status, 200);
-    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 4);
+    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 5);
     if (authorizedRecipient) {
       await expect.poll(() => provider.requests.length).toBe(1);
       assert.deepEqual(provider.requests[0].Destination.ToAddresses, [authorizedRecipient]);

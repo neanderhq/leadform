@@ -495,6 +495,9 @@ const validate = (question, answer) => {
   if (question.required && empty) return 'This question is required';
   if (empty) return null;
   if (!['string', 'number'].includes(typeof answer)) return 'Invalid answer';
+  if (typeof answer === 'string' && (answer.includes('\u0000') || !answer.isWellFormed())) {
+    return 'This answer contains unsupported characters';
+  }
   if (question.type === 'email' && !validEmail(String(answer))) return 'Please enter a valid email address';
   if (question.type === 'number' && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(String(answer).trim())) return 'Please enter a valid number';
   if (question.type === 'multiple' && !(question.options || []).includes(answer)) return 'Please choose an available option';
