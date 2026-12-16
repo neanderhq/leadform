@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -9,6 +10,19 @@ import { expect } from '@playwright/test';
 async function capture(page, name) {
   const directory = process.env.LEADFORM_TEST_CAPTURE_DIR;
   if (directory) await page.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' });
+}
+
+async function serveEmbedFixture(render) {
+  const host = createServer((_request, reply) => {
+    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
+    reply.end(render());
+  });
+  host.listen(0, '127.0.0.1');
+  await once(host, 'listening');
+  return {
+    url: `http://127.0.0.1:${host.address().port}`,
+    close: () => new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve())),
+  };
 }
 
 async function createPublished(ownerRequest, title, questions) {
@@ -290,14 +304,10 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
   const embed = `${origin}/embed/${form.id}`;
   const nested = await anonymous.newPage();
   let snippet = `<iframe title="Leadform response form" src="${embed}"></iframe>`;
-  const host = createServer((_request, reply) => {
-    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
-    reply.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const host = await serveEmbedFixture(() =>
+    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Fictional studio</title><style>body{margin:12px;font:16px system-ui}button{margin-bottom:12px}</style>
       <main><h1>Copper Finch studio</h1><button autofocus>Before form</button>${snippet}<button>After form</button></main></html>`);
-  });
-  await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
-  const hostOrigin = `http://127.0.0.1:${host.address().port}`;
   try {
     const saveDraft = async (earlier, title) => {
       const saved = await ownerRequest('put', `/api/forms/${form.id}`, { data: { ...earlier, title, questions } });
@@ -312,7 +322,7 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     const draft = await saveDraft(form, form.title);
     await page.goto(editor);
     await expect(page.getByRole('button', { name: 'Embed on website' })).toBeDisabled();
-    await nested.goto(hostOrigin);
+    await nested.goto(host.url);
     const frame = nested.frameLocator('iframe');
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
     await capture(nested, 'embed-phone-unavailable');
@@ -372,7 +382,7 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
   } finally {
     await nested.close();
-    await new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve()));
+    await host.close();
     await ownerRequest('delete', `/api/forms/${form.id}`);
   }
   console.log('Inline embed verified: external host, publication boundary, protected pages, 375px fit, keyboard recovery, persisted response and deletion.');
@@ -436,9 +446,14 @@ export async function verifyCampaignAttribution({ ownerRequest, anonymous, origi
     await respondent.goto(link + '?' + tags);
     await complete(respondent, 'From social');
     const embed = `${origin}/embed/${form.id}?utm_source=Partner&utm_campaign=Referral`;
-    await respondent.goto('about:blank');
-    await respondent.setContent(`<iframe title="Fictional enquiry form" src="${embed.replaceAll('&', '&amp;')}"></iframe>`);
-    await complete(respondent.frameLocator('iframe'), 'From the embed');
+    const host = await serveEmbedFixture(() =>
+      `<!doctype html><iframe title="Fictional enquiry form" src="${embed.replaceAll('&', '&amp;')}"></iframe>`);
+    try {
+      await respondent.goto(host.url);
+      await complete(respondent.frameLocator('iframe'), 'From the embed');
+    } finally {
+      await host.close();
+    }
     await respondent.goto(link);
     await complete(respondent, 'From a plain link');
 
@@ -448,6 +463,7 @@ export async function verifyCampaignAttribution({ ownerRequest, anonymous, origi
     await expect(rows).toHaveCount(5);
     const campaignCell = (notes, field) => rows.filter({ hasText: notes }).locator(`[data-label="${field}"]`);
     await expect(campaignCell('From the newsletter', 'utm_source')).toHaveText('Newsletter');
+    await expect(campaignCell('From the embed', 'utm_source')).toHaveText('Partner');
     await expect(campaignCell('From the embed', 'utm_campaign')).toHaveText('Referral');
     await expect(campaignCell('From social', 'utm_campaign')).toHaveText('<b>Launch</b>');
     await expect(campaignCell('From social', 'utm_campaign').locator('b')).toHaveCount(0);
