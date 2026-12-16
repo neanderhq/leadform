@@ -19,6 +19,113 @@ async function createPublished(ownerRequest, title, questions) {
   return publication.json();
 }
 
+export async function verifyFollowUpQueues({ db, ownerRequest, anonymous, origin, page }) {
+  const form = await (await ownerRequest('post', '/api/forms', { data: { title: 'Fictional follow-up' } })).json();
+  const path = `/api/forms/${form.id}`;
+  const publicPath = `${origin}/api/public/forms/${form.id}`;
+  const questions = [
+    { id: 'topic', title: 'Topic', type: 'multiple', required: true,
+      options: ['Web', 'Event', 'Other'], rules: { Other: 'end' }, defaultNext: '' },
+    { id: 'call', title: 'Request a call?', type: 'yesno', required: true, defaultNext: '' },
+  ];
+  const saveDraft = data => ownerRequest('put', path, { data: { ...form, questions, ...data } });
+  const query = async data => (await ownerRequest('post', `${path}/responses/query`, { data })).json();
+  const editor = `${origin}/edit/${form.id}`;
+  const results = `${origin}/responses/${form.id}`;
+  const responseRows = page.locator('.responses-table tbody tr');
+  try {
+    const initialDraft = await saveDraft({});
+    assert.equal(initialDraft.status(), 200);
+    const invalid = await saveDraft({ follow_up_routing: {
+      defaultQueue: 'General', rules: [{ questionId: 'topic', choice: 'Unknown', queue: 'Web team' }],
+    } });
+    assert.equal(invalid.status(), 400, 'Routing must refer to a choice that exists');
+
+    await page.goto(editor);
+    await page.getByLabel('Default queue').fill('General enquiries');
+    const addRule = page.getByRole('button', { name: 'Add routing rule' });
+    await addRule.click();
+    const firstRule = page.getByRole('group', { name: 'Rule 1', exact: true });
+    await firstRule.getByLabel('Choice question').selectOption('topic');
+    await firstRule.getByLabel('Answer', { exact: true }).selectOption('Web');
+    await firstRule.getByLabel('Queue name').fill('Web team');
+    await addRule.click();
+    const secondRule = page.getByRole('group', { name: 'Rule 2', exact: true });
+    await secondRule.getByLabel('Choice question').selectOption('call');
+    await secondRule.getByLabel('Answer', { exact: true }).selectOption('Yes');
+    await secondRule.getByLabel('Queue name').fill('Calls team');
+    const save = page.getByRole('button', { name: 'Save draft' });
+    await save.click();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+    await page.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(page.locator('#publication-state')).toHaveText('Published');
+
+    await page.reload();
+    await expect(firstRule.getByLabel('Queue name')).toHaveValue('Web team');
+    await firstRule.getByLabel('Queue name').fill('New web team');
+    await save.click();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+
+    const previewOpened = page.waitForEvent('popup');
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    const preview = await previewOpened;
+    try {
+      await preview.getByRole('button', { name: 'Other' }).click();
+      await preview.getByRole('button', { name: 'Submit' }).click();
+      await expect(preview.getByRole('heading', { name: 'Preview complete' })).toBeVisible();
+    } finally {
+      await preview.close();
+    }
+    assert.equal((await query({})).total, 0, 'Preview creates no response');
+
+    const publication = await (await anonymous.request.get(publicPath)).json();
+    assert.equal(Object.hasOwn(publication, 'follow_up_routing'), false);
+    const submit = async data => {
+      const response = await anonymous.request.post(`${publicPath}/submit`, { data });
+      assert.equal(response.status(), 200);
+      assert.deepEqual(await response.json(), { ok: true });
+    };
+    const web = { version: publication.version, submissionId: randomUUID(), answers: { topic: 'Web', call: 'Yes' } };
+    await submit(web);
+    await submit(web);
+    await submit({ ...web, submissionId: randomUUID(), answers: { topic: 'Event', call: 'Yes' } });
+    await submit({ ...web, submissionId: randomUUID(), answers: { topic: 'Other', call: 'Yes' } });
+    assert.equal((await query({})).total, 3);
+    const webResults = await query({ queue: 'Web team' });
+    assert.equal(webResults.total, 1, 'The first matching rule wins and replay adds no response');
+    assert.equal((await query({ queue: 'Calls team' })).total, 1);
+    const general = await query({ queue: 'General enquiries' });
+    assert.equal(general.total, 1, 'A skipped question cannot route a response');
+    assert.deepEqual(general.responses[0].answers, { topic: 'Other' });
+    const responseId = webResults.responses[0].id;
+    const handledPath = `${path}/responses/${responseId}/handled`;
+    assert.equal((await anonymous.request.put(origin + handledPath)).status(), 401);
+    assert.equal((await page.request.put(origin + handledPath, { headers: { origin } })).status(), 403);
+    assert.equal((await ownerRequest('put', `/api/forms/unrelated/responses/${responseId}/handled`)).status(), 404);
+
+    await page.getByRole('button', { name: 'Publish changes' }).click();
+    await expect(page.locator('#publication-state')).toHaveText('Published');
+    const updated = await (await anonymous.request.get(publicPath)).json();
+    await submit({ ...web, version: updated.version, submissionId: randomUUID() });
+    assert.equal((await query({ queue: 'New web team' })).total, 1);
+    await page.goto(results);
+    const filter = page.getByLabel('Follow-up queue');
+    await filter.selectOption('Web team');
+    await expect(responseRows).toHaveCount(1);
+    await expect(responseRows.first()).toContainText('Web team');
+    await responseRows.first().getByRole('button', { name: 'Mark handled' }).click();
+    await expect(responseRows.first().getByRole('cell', { name: 'Handled', exact: true })).toBeFocused();
+    await page.reload();
+    await filter.selectOption('Web team');
+    await expect(responseRows).toHaveCount(1);
+    await expect(responseRows.first().getByRole('cell', { name: 'Handled', exact: true })).toBeVisible();
+    assert.equal((await query({ queue: 'Web team' })).responses[0].id, responseId);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM response_alerts a JOIN responses r ON r.id=a.response_id WHERE r.form_id=$1', [form.id])).rows[0].count, 0);
+  } finally {
+    await ownerRequest('delete', path);
+  }
+}
+
 export async function verifyResponseFilters({ db, ownerRequest, anonymous, origin, page }) {
   const questions = [
     { id: 'message', title: 'Message', type: 'short', required: true },
@@ -26,7 +133,8 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
   ];
   const form = await createPublished(ownerRequest, 'Copper Finch responses', questions);
   const other = await createPublished(ownerRequest, 'Other form', questions);
-  const endpoint = `/api/forms/${form.id}/responses/query`;
+  const legacyEndpoint = `/api/forms/${form.id}/responses`;
+  const endpoint = legacyEndpoint + '/query';
   const start = '2025-04-10';
   const final = '2025-04-11';
   const addResponse = (formId, stamp, message, extra) => db.query(
@@ -46,7 +154,7 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
     const filters = { search: 'cOpPeR % fInCh', from: start, to: final };
     const query = async (data, status = 200) => {
       const response = await ownerRequest('post', endpoint, { data });
-      assert.equal(response.status(), status, await response.text());
+      assert.equal(response.status(), status);
       return response.json();
     };
     const first = await query(filters);
@@ -106,11 +214,89 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
     await expect(search).toBeEmpty();
     await expect(page.getByLabel('From date (UTC)')).toBeEmpty();
     await expect(page.locator('#response-count')).toHaveText('24 completed responses');
+
+    const bulkDate = '2025-04-08';
+    const bulkId = n => `${form.id}-bulk-${String(n).padStart(3, '0')}`;
+    await db.query(`
+      INSERT INTO responses (id, form_id, answers, submitted_at)
+      SELECT $1 || '-bulk-' || lpad(n::text, 3, '0'), $1,
+             json_build_object('message', 'Fictional bulk response')::text, $2
+      FROM generate_series(1, 500) AS fixture(n)
+    `, [form.id, bulkDate + 'T00:00:00.000Z']);
+
+    const readLegacy = async (suffix, status = 200) => {
+      const response = await ownerRequest('get', legacyEndpoint + suffix);
+      assert.equal(response.status(), status);
+      return response.json();
+    };
+    const legacyFirst = await readLegacy('');
+    const legacySecond = await readLegacy('?page=2');
+    assert.equal(legacyFirst.pageSize, 20);
+    assert.equal(legacyFirst.hasMore, true);
+    assert.equal(legacySecond.hasMore, true);
+    assert.equal(legacyFirst.responses.length, 20);
+    assert.equal(legacySecond.responses.length, 20);
+    assert.deepEqual(legacyFirst.responses, (await query({})).responses);
+    assert.deepEqual(legacySecond.responses, (await query({ page: 2 })).responses);
+    const legacyLast = await readLegacy('?page=27');
+    assert.equal(legacyLast.hasMore, false);
+    assert.deepEqual(legacyLast.responses.map(row => row.id), [4, 3, 2, 1].map(bulkId));
+    const legacyEmpty = await readLegacy('?page=28');
+    assert.equal(legacyEmpty.hasMore, false);
+    assert.deepEqual(legacyEmpty.responses, []);
+    await readLegacy('?page=0', 400);
+    await readLegacy('?page=1&page=2', 400);
+
+    const bulkFilters = { from: bulkDate, to: bulkDate, search: 'fictional bulk' };
+    const bulk = await query({ ...bulkFilters, exportAll: true });
+    assert.equal(bulk.total, 500);
+    assert.deepEqual(bulk.responses.map(row => row.id), Array.from({ length: 500 }, (_, n) => bulkId(500 - n)));
+    assert.deepEqual((await query({ ...filters, exportAll: true })).responses, full.responses);
+    const empty = await query({ search: 'No matching fixture', exportAll: true });
+    assert.equal(empty.total, 0);
+    assert.deepEqual(empty.responses, []);
+    const tooMany = await query({ exportAll: true }, 413);
+    assert.deepEqual(Object.keys(tooMany), ['error']);
+    assert.match(tooMany.error, /limited to 500 responses.*Narrow your search or date range/);
+    await page.reload();
+    await expect(page.locator('#response-count')).toHaveText('524 completed responses');
+    await page.getByRole('button', { name: 'Export CSV' }).press('Enter');
+    await expect(page.locator('#response-error')).toHaveText(tooMany.error);
+    await expect(page.locator('#response-error')).toBeFocused();
+
+    // Keep the row count below the cap while exceeding the byte budget with fictional answers.
+    const largeDate = '2025-04-07';
+    await db.query(`
+      INSERT INTO responses (id, form_id, answers, submitted_at)
+      SELECT $1 || '-large-' || n::text, $1,
+             json_build_object('message', repeat('é', 8000), 'extra', repeat('é', 8000))::text, $2
+      FROM generate_series(1, 270) AS fixture(n)
+    `, [form.id, largeDate + 'T00:00:00.000Z']);
+    const tooLarge = await query({ from: largeDate, to: largeDate, exportAll: true }, 413);
+    assert.deepEqual(tooLarge, tooMany);
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
     for (const id of [form.id, other.id]) await ownerRequest('delete', `/api/forms/${id}`);
   }
-  console.log('Response filters verified: literal search, UTC boundaries, multiple pages, CSV protections, reload/reset, keyboard and owner/form boundaries.');
+  console.log('Response filters verified: literal search, UTC boundaries, legacy pagination, CSV ordering and size limits, reload/reset, keyboard and owner/form boundaries.');
+}
+
+async function startEmbedHost(render) {
+  const host = createServer((_request, reply) => {
+    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
+    reply.end(render());
+  });
+  await new Promise((resolve, reject) => {
+    host.once('error', reject);
+    host.listen(0, '127.0.0.1', () => {
+      host.off('error', reject);
+      resolve();
+    });
+  });
+  return {
+    url: `http://127.0.0.1:${host.address().port}`,
+    close: () => new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve())),
+  };
 }
 
 export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page }) {
@@ -122,14 +308,10 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
   const embed = `${origin}/embed/${form.id}`;
   const nested = await anonymous.newPage();
   let snippet = `<iframe title="Leadform response form" src="${embed}"></iframe>`;
-  const host = createServer((_request, reply) => {
-    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
-    reply.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const host = await startEmbedHost(() =>
+    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Fictional studio</title><style>body{margin:12px;font:16px system-ui}button{margin-bottom:12px}</style>
       <main><h1>Copper Finch studio</h1><button autofocus>Before form</button>${snippet}<button>After form</button></main></html>`);
-  });
-  await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
-  const hostOrigin = `http://127.0.0.1:${host.address().port}`;
   try {
     const saveDraft = async (earlier, title) => {
       const saved = await ownerRequest('put', `/api/forms/${form.id}`, { data: { ...earlier, title, questions } });
@@ -144,7 +326,7 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     const draft = await saveDraft(form, form.title);
     await page.goto(editor);
     await expect(page.getByRole('button', { name: 'Embed on website' })).toBeDisabled();
-    await nested.goto(hostOrigin);
+    await nested.goto(host.url);
     const frame = nested.frameLocator('iframe');
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
     await capture(nested, 'embed-phone-unavailable');
@@ -204,10 +386,147 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
   } finally {
     await nested.close();
-    await new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve()));
+    await host.close();
     await ownerRequest('delete', `/api/forms/${form.id}`);
   }
   console.log('Inline embed verified: external host, publication boundary, protected pages, 375px fit, keyboard recovery, persisted response and deletion.');
+}
+
+export async function verifyCampaignAttribution({ ownerRequest, anonymous, origin, page, respondent }) {
+  const form = await createPublished(ownerRequest, 'Fictional campaign enquiries', [
+    { id: 'notes', title: 'Project notes', type: 'short', required: true },
+  ]);
+  const ownerPath = `/api/forms/${form.id}`;
+  const publicPath = `${origin}/api/public/forms/${form.id}`;
+  const link = `${origin}/f/${form.id}`;
+  const publicForm = async () => (await anonymous.request.get(publicPath)).json();
+  const submit = async data => {
+    const reply = await anonymous.request.post(`${publicPath}/submit`, { data });
+    assert.equal(reply.status(), 200);
+    assert.deepEqual(await reply.json(), { ok: true });
+  };
+  const query = async data => {
+    const reply = await ownerRequest('post', `${ownerPath}/responses/query`, { data });
+    assert.equal(reply.status(), 200);
+    return reply.json();
+  };
+  const complete = async (view, notes) => {
+    await view.getByLabel('Project notes').fill(notes);
+    await view.getByRole('button', { name: 'Submit', exact: true }).click();
+    await expect(view.getByRole('heading', { name: 'Thank you' })).toBeVisible();
+  };
+
+  await page.goto(`${origin}/edit/${form.id}`);
+  const capture = page.getByRole('checkbox', { name: 'Capture campaign parameters' });
+  const save = page.getByRole('button', { name: 'Save draft' });
+  const publish = page.getByRole('button', { name: 'Publish changes' });
+  const state = page.locator('#save-state');
+  await expect(capture).not.toBeChecked();
+  await capture.check();
+  await save.click();
+  await expect(state).toHaveText('Saved');
+  assert.equal((await publicForm()).capture_campaign, false, 'Saving the draft leaves capture disabled');
+  await publish.click();
+  await expect(state).toHaveText('Published');
+  assert.equal((await publicForm()).capture_campaign, true);
+
+  await respondent.goto(`${link}?utm_source=Newsletter&utm_campaign=Spring&unlisted=discard`);
+  const firstRequest = respondent.waitForRequest(request => request.url() === `${publicPath}/submit` && request.method() === 'POST');
+  const [, first] = await Promise.all([complete(respondent, 'Newsletter enquiry'), firstRequest]);
+  const payload = first.postDataJSON();
+  assert.ok(payload.submissionId);
+  assert.deepEqual(payload.campaign, { utm_source: 'Newsletter', utm_campaign: 'Spring' });
+  const original = (await query({ source: 'Newsletter' })).responses;
+  assert.equal(original.length, 1);
+  await submit({ ...payload, campaign: { utm_source: 'Changed on retry' } });
+  assert.deepEqual((await query({})).responses, original);
+
+  const socialTags = new URLSearchParams({ utm_source: 'Social', utm_campaign: '<b>Launch</b>', utm_medium: '=1+1', utm_content: 'x'.repeat(201) });
+  await respondent.goto(`${link}?${socialTags}`);
+  await complete(respondent, 'Social enquiry');
+
+  const embedUrl = `${origin}/embed/${form.id}?utm_source=Partner&utm_campaign=Referral`;
+  const host = await startEmbedHost(() =>
+    `<!doctype html><iframe title="Fictional enquiries" src="${embedUrl.replaceAll('&', '&amp;')}"></iframe>`);
+  try {
+    const embedNavigation = respondent.waitForResponse(
+      reply => reply.url() === embedUrl && reply.request().isNavigationRequest(), { timeout: 10000 },
+    );
+    const [hostResponse, embedResponse] = await Promise.all([
+      respondent.goto(`${host.url}/?utm_source=Host`), embedNavigation,
+    ]);
+    assert.equal(hostResponse.status(), 200, 'The fixture host serves the outer page');
+    assert.equal(embedResponse.status(), 200, 'The iframe navigates to the tagged embed URL');
+    const frame = respondent.frameLocator('iframe');
+    await expect(frame.getByRole('heading', { name: form.title })).toBeVisible();
+    const submitted = respondent.waitForRequest(request => request.url() === `${publicPath}/submit` && request.method() === 'POST', { timeout: 10000 });
+    const [, request] = await Promise.all([complete(frame, 'Partner enquiry'), submitted]);
+    assert.deepEqual(request.postDataJSON().campaign, { utm_source: 'Partner', utm_campaign: 'Referral' });
+  } finally {
+    await host.close();
+  }
+  await respondent.goto(link);
+  await complete(respondent, 'Plain enquiry');
+
+  await page.goto(`${origin}/responses/${form.id}`);
+  await page.reload();
+  const rows = page.locator('.responses-table tbody tr');
+  const row = notes => rows.filter({ hasText: notes });
+  const cell = (notes, field) => row(notes).locator(`[data-campaign="${field}"]`);
+  await expect(rows).toHaveCount(4);
+  for (const [notes, source, campaign] of [
+    ['Newsletter enquiry', 'Newsletter', 'Spring'], ['Social enquiry', 'Social', '<b>Launch</b>'],
+    ['Partner enquiry', 'Partner', 'Referral'], ['Plain enquiry', '', ''],
+  ]) {
+    await expect(cell(notes, 'utm_source')).toHaveText(source);
+    await expect(cell(notes, 'utm_campaign')).toHaveText(campaign);
+  }
+  await expect(cell('Social enquiry', 'utm_campaign').locator('b')).toHaveCount(0);
+  await expect(cell('Social enquiry', 'utm_content')).toBeEmpty();
+
+  const downloadCsv = async () => {
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), page.getByRole('button', { name: 'Export CSV' }).click(),
+    ]);
+    return readFile(await download.path(), 'utf8');
+  };
+  const csv = await downloadCsv();
+  assert.ok(csv.includes('"utm_source","utm_medium","utm_campaign","utm_term","utm_content"'));
+  for (const fields of [
+    '"Newsletter enquiry","Newsletter","","Spring","",""',
+    '"Social enquiry","Social","\'=1+1","<b>Launch</b>","",""',
+    '"Partner enquiry","Partner","","Referral","",""',
+    '"Plain enquiry","","","","",""',
+  ]) assert.ok(csv.includes(fields));
+
+  await page.getByRole('button', { name: 'Filter' }).click();
+  await page.getByLabel('Campaign source').fill('Partner');
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(cell('Partner enquiry', 'utm_source')).toHaveText('Partner');
+  const filtered = await downloadCsv();
+  assert.ok(filtered.includes('Partner enquiry'));
+  assert.equal(filtered.split('\r\n').length, 2);
+
+  await page.goto(`${origin}/edit/${form.id}`);
+  await expect(capture).toBeChecked();
+  await capture.uncheck();
+  await save.click();
+  await expect(state).toHaveText('Saved');
+  await publish.click();
+  await expect(state).toHaveText('Published');
+  const disabled = await publicForm();
+  assert.equal(disabled.capture_campaign, false);
+  assert.equal(Object.hasOwn(disabled, 'campaign'), false);
+  await submit({ answers: { notes: 'Disabled' }, campaign: { utm_source: 'Ignored' } });
+  assert.deepEqual((await query({ search: 'Disabled' })).responses[0].campaign, {});
+  assert.deepEqual((await query({ source: 'Newsletter' })).responses, original);
+  for (const [method, suffix] of [['get', ''], ['post', '/query']]) {
+    assert.equal((await anonymous.request[method](`${origin}${ownerPath}/responses${suffix}`)).status(), 401);
+  }
+  // Delete through the owner API after the assertions so a cleanup error cannot mask a failure.
+  assert.ok((await ownerRequest('delete', ownerPath)).ok());
+  console.log('Campaign attribution verified: tagged links and iframe, blank results, source-filtered CSV, replay, opt-out and owner-only access.');
 }
 
 const alertRecipient = 'owner@copper-finch.example.invalid';
@@ -452,6 +771,21 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
     await capture(page, 'alerts-phone-enabled');
 
+    await page.goto(`${origin}/edit/${form.id}`);
+    const previewOpened = page.waitForEvent('popup');
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    const preview = await previewOpened;
+    try {
+      await preview.getByLabel('Contact email').fill('preview@example.invalid');
+      await preview.getByRole('button', { name: 'Next' }).click();
+      await preview.getByRole('button', { name: 'Submit' }).click();
+      await expect(preview.getByRole('heading', { name: 'Preview complete' })).toBeVisible();
+    } finally {
+      await preview.close();
+    }
+    assert.deepEqual(await get(), { enabled: true, configured: true, queued: 0, accepted: 0, failed: 0, unconfirmed: 0 });
+    assert.equal(provider.requests.length, 0, 'Preview sends no alert even when alerts are enabled');
+
     const valid = { answers: { email:'casey.alert@example.invalid', notes:'Fictional private answer' }, submissionId: randomUUID(), version: form.published_version };
     assert.equal((await post({ ...valid, submissionId: 'invalid' })).status(), 400);
     assert.equal((await post({ ...valid, answers: { email:'bad' } })).status(), 400);
@@ -497,7 +831,7 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
 
     assert.equal((await post({ ...valid, submissionId:randomUUID(), answers:{ email:'casey.failed@example.invalid' } })).status(), 200);
     await expect.poll(async () => (await get()).failed).toBe(1);
-    await page.reload();
+    await page.goto(`${origin}/responses/${form.id}`);
     await expect(page.locator('#alert-delivery')).toContainText('1 failed');
     await expect(page.locator('#alert-delivery')).toContainText('1 accepted by provider');
     await expect(page.getByText('casey.failed@example.invalid', { exact:true })).toBeVisible();

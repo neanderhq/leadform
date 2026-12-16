@@ -15,7 +15,8 @@ import { startAuthEmulator } from './test-native-auth.mjs';
 import { startPublisherFixture } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
-  startControlledAlertProvider, verifyInlineEmbed, verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
+  startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
+  verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
 
 const exec = promisify(execFile);
@@ -126,17 +127,33 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         ('old-queued','{"to":["old@example.invalid"]}','queued',0,NULL),
         ('old-uncertain','{"to":["old@example.invalid"]}','sending',1,NULL);
     `);
-    const legacyAnswers = String.raw`{"notes":"Fictional \u0000\ud800archive\uDC00 \uD83C\udf3f \\u0000"}`;
-    const repairedAnswers = String.raw`{"notes":"Fictional archive \uD83C\udf3f \\u0000"}`;
+    const legacyAnswers = {
+      notes: 'Fictional live notes',
+      'notes\0': 'Fictional \0\ud800archive\udc00 🌿 \\u0000',
+      'notes\ud800': 'Another archival answer',
+      __archived_field_6e006f007400650073000000: 'Existing custom field answer',
+    };
+    const repairedAnswers = {
+      notes: 'Fictional live notes',
+      __archived_field_6e006f007400650073000000_1: 'Fictional archive 🌿 \\u0000',
+      __archived_field_6e006f0074006500730000d8: 'Another archival answer',
+      __archived_field_6e006f007400650073000000: 'Existing custom field answer',
+    };
     await legacyDb.query(`
       INSERT INTO responses (id,form_id,answers,submitted_at)
       VALUES ('old-archive','legacy-form',$1,'2026-11-19')
-    `, [legacyAnswers]);
+    `, [JSON.stringify(legacyAnswers)]);
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
-    const responsesAfter = responsesBefore.rows.map(row => row.id === 'old-archive' ? { ...row, answers: repairedAnswers } : row);
+    const migratedResponses = responsesBefore.rows.map(row => ({
+      ...row,
+      answers: row.id === 'old-archive' ? JSON.stringify(repairedAnswers) : row.answers,
+      follow_up_queue: 'General', handled_at: null, campaign_attribution: null,
+    }));
     const checkStoredResponses = async () => {
-      assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesAfter);
+      assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, migratedResponses);
+      const { rows: [archived] } = await legacyDb.query("SELECT answers::jsonb AS answers FROM responses WHERE id='old-archive'");
+      assert.deepEqual(archived.answers, repairedAnswers);
     };
     await startRuntime({
       ...provider.config,
@@ -166,14 +183,14 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
       const page = await owner.newPage();
       await page.goto(origin.origin + '/responses/legacy-form');
       const search = page.getByRole('searchbox', { name: 'Search answers' });
-      await search.fill('Existing notes');
+      await search.fill('Fictional live notes');
       await search.press('Enter');
       await expect(page.locator('#response-count')).toHaveText('1 matching response');
-      await expect(page.getByRole('cell', { name: 'Existing notes' })).toBeVisible();
+      await expect(page.getByRole('cell', { name: 'Fictional live notes' })).toBeVisible();
       const downloading = page.waitForEvent('download');
       await page.getByRole('button', { name: 'Export CSV' }).click();
       const csv = await readFile(await (await downloading).path(), 'utf8');
-      assert.deepEqual(csv.split('\r\n'), ['\uFEFF"Submitted","Notes"', '"2026-11-16","Existing notes"']);
+      assert.deepEqual(csv.split('\r\n'), ['\uFEFF"Submitted","Notes"', '"2026-11-19","Fictional live notes"']);
     } finally { await owner.close(); }
     const submit = notes => fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
       method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({
@@ -192,8 +209,8 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
     if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
     const response = await submit('Fictional submission after upgrade 🌿');
     assert.equal(response.status, 200);
-    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, responsesAfter.length + 1);
-    console.log('Response answer validation and legacy upgrade verified with owner search and filtered CSV export.');
+    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, migratedResponses.length + 1);
+    console.log('Legacy answer migration and field validation verified with owner search and filtered CSV export.');
     if (authorizedRecipient) {
       await expect.poll(() => provider.requests.length).toBe(1);
       assert.deepEqual(provider.requests[0].Destination.ToAddresses, [authorizedRecipient]);
@@ -424,6 +441,7 @@ try {
   assert.ok(csv.includes('casey.template@example.invalid') && csv.includes('Alex Rivera'));
 
   await verifyResponseFilters({ db, ownerRequest, anonymous, origin: origin.origin, page });
+  await verifyFollowUpQueues({ db, ownerRequest, anonymous, origin: origin.origin, page });
   await verifyInlineEmbed({ ownerRequest, anonymous, origin: origin.origin, page });
   await verifyUnconfiguredAlerts({ db, ownerRequest, origin: origin.origin, page });
 
@@ -437,6 +455,8 @@ try {
   assert.equal((await json(await context.request.get(`${origin.origin}/api/session`))).owner, true, 'Owner session must survive restart');
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}`))).title, 'Project enquiry — edited');
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}/responses`))).responses.length, 3);
+  // Exercise campaign attribution with the fresh API budget from the restart above.
+  await verifyCampaignAttribution({ ownerRequest, anonymous, origin: origin.origin, page, respondent });
   // Persisted editor content must remain inert in both owner and public views.
   const hostileId = 'q"/><img src=x onerror="window.__xss=1">';
   const hostileForm = await json(await ownerRequest('post', `/api/forms`, { data: { title: '<img src=x onerror="window.__xss=1">' } }), 201);
@@ -488,7 +508,7 @@ try {
     }
   }
   assert.deepEqual(pageErrors, []);
-  console.log((localNode ? 'Local production-process' : 'Built-image') + ' verification passed: workspace setup, owner login, seeded editor, private drafts, publication, public submission, responses/CSV and restart persistence.');
+  console.log((localNode ? 'Local production-process' : 'Built-image') + ' verification passed: workspace setup, owner login, seeded editor, private drafts, publication, public submission, follow-up queues, responses/CSV and restart persistence.');
 } catch (error) {
   if (!localNode) {
     const logs = await exec('docker', ['logs', '--tail', '80', name]).catch(() => ({ stdout: '', stderr: '' }));
