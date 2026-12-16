@@ -16,7 +16,7 @@ import { startPublisherFixture } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
   startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
-  verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
+  verifyResponseAlerts, verifyResponseEstimates, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
 
 const exec = promisify(execFile);
@@ -449,6 +449,7 @@ try {
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}/responses`))).responses.length, 3);
   // Exercise campaign attribution with the fresh API budget from the restart above.
   await verifyCampaignAttribution({ ownerRequest, anonymous, origin: origin.origin, page, respondent });
+  await verifyResponseEstimates({ ownerRequest, origin: origin.origin, page, respondent });
   // Persisted editor content must remain inert in both owner and public views.
   const hostileId = 'q"/><img src=x onerror="window.__xss=1">';
   const hostileForm = await json(await ownerRequest('post', `/api/forms`, { data: { title: '<img src=x onerror="window.__xss=1">' } }), 201);

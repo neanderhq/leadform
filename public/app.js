@@ -1,4 +1,4 @@
-import { campaignFields, maxCampaignValueLength, maxFollowUpRules, maxQueueNameLength, readCampaign, routingChoices, validEmail } from './validation.js';
+import { campaignFields, maxCampaignValueLength, maxEstimateAssumptionsLength, maxEstimateInput, maxEstimateUnitLength, maxFollowUpRules, maxQueueNameLength, readCampaign, routingChoices, validEmail } from './validation.js';
 const app = document.querySelector('#app');
 const questionTypes = [['short','Short text'],['email','Email'],['number','Number'],['multiple','Multiple choice'],['yesno','Yes / No'],['rating','Rating (1–5)']];
 const defaults = { primary: '#171717', background: '#ffffff', text: '#171717', logo:'' };
@@ -277,7 +277,7 @@ async function editorView(id) {
     renderEditor();
   } catch(error) { if(error.status===401)return loginView(false);app.innerHTML=DOMPurify.sanitize(`<main class="shell"><button class="button" data-nav="/">${icon('arrowLeft')}Dashboard</button><p class="error">${esc(error.message)}</p></main>`); }
 }
-function editorSnapshot() {
+function editorSnapshot(estimate_rule) {
   const title=document.querySelector('#form-title')?.value??currentForm.title;
   const description=document.querySelector('#form-description')?.value??currentForm.description;
   const questions=[...document.querySelectorAll('.question-card')].map(card=>{
@@ -289,7 +289,7 @@ function editorSnapshot() {
   });
   const design={primary:document.querySelector('#primary-color')?.value||currentForm.design?.primary||defaults.primary,background:document.querySelector('#background-color')?.value||currentForm.design?.background||defaults.background,text:document.querySelector('#text-color')?.value||currentForm.design?.text||defaults.text,logo:document.querySelector('#logo-url')?.value??currentForm.design?.logo??''};
   const capture_campaign = document.querySelector('#capture-campaign').checked;
-  return {...currentForm,title,description,questions,design,capture_campaign};
+  return {...currentForm,title,description,questions,design,capture_campaign,estimate_rule};
 }
 // Leave preview for the page it was opened from: the editor tab that opened it when that tab is still
 // open, otherwise the page recorded when Preview was clicked, otherwise the form's editor.
@@ -397,6 +397,11 @@ function mountColorPickers(root) {
     paint();
   }
 }
+function setOptions(select, choices, selected) {
+  select.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
+  select.value = choices.some(([value]) => value === selected) ? selected : '';
+}
+
 function mountFollowUpRouting(markUnsaved) {
   document.querySelector('#questions').closest('.panel').insertAdjacentHTML('afterend', DOMPurify.sanitize(`
     <section class="panel follow-up-panel" aria-labelledby="follow-up-heading">
@@ -412,10 +417,6 @@ function mountFollowUpRouting(markUnsaved) {
   const defaultQueue = document.querySelector('#follow-up-default');
   const rules = document.querySelector('#follow-up-rules');
   const addRule = document.querySelector('#add-follow-up-rule');
-  const setOptions = (select, choices, selected) => {
-    select.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
-    select.value = choices.some(([value]) => value === selected) ? selected : '';
-  };
   const updateChoices = () => {
     const questions = currentForm.questions;
     const available = questions.filter(question => routingChoices(question).some(Boolean));
@@ -493,12 +494,85 @@ function mountFollowUpRouting(markUnsaved) {
   return updateChoices;
 }
 
+function mountEstimate(markUnsaved) {
+  document.querySelector('#questions').closest('.panel').insertAdjacentHTML('afterend', DOMPurify.sanitize(`
+    <section class="panel follow-up-panel" id="estimate-editor" aria-labelledby="estimate-heading">
+      <h2 id="estimate-heading" class="section-label">Response estimate</h2>
+      <label class="alert-toggle"><input type="checkbox" id="estimate-enabled"> Show an estimated range after submission</label>
+      <div id="estimate-fields" hidden>
+        <p class="hint">The quantity and rates accept up to two decimal places. Publish to apply changes.</p>
+        <label class="field">Quantity question <select class="control" id="estimate-quantity"></select></label>
+        <label class="field">Rate by answer <select class="control" id="estimate-choice"></select></label>
+        <label class="field">Estimate units <input class="control" id="estimate-unit" maxlength="${maxEstimateUnitLength}" placeholder="e.g. credits"></label>
+        <label class="field">Assumptions <input class="control" id="estimate-assumptions" maxlength="${maxEstimateAssumptionsLength}"></label>
+        <div id="estimate-rates"></div>
+      </div>
+    </section>
+  `));
+  const panel = document.querySelector('#estimate-editor');
+  const enabled = panel.querySelector('#estimate-enabled');
+  const fields = panel.querySelector('#estimate-fields');
+  const quantity = panel.querySelector('#estimate-quantity');
+  const choice = panel.querySelector('#estimate-choice');
+  const unit = panel.querySelector('#estimate-unit');
+  const assumptions = panel.querySelector('#estimate-assumptions');
+  const rates = panel.querySelector('#estimate-rates');
+  const readRates = () => [...rates.children].map(row => ({
+    choice: row.dataset.choice,
+    low: row.querySelector('[data-low]').value,
+    high: row.querySelector('[data-high]').value,
+  }));
+  const renderRates = previous => {
+    const available = choice.value
+      ? routingChoices(currentForm.questions.find(question => question.id === choice.value)).filter(Boolean)
+      : [''];
+    if (available.length === rates.children.length
+        && available.every((answer, index) => rates.children[index].dataset.choice === answer)) return;
+    rates.innerHTML = DOMPurify.sanitize(available.map(answer => {
+      const rate = previous.find(item => item.choice === answer);
+      return `<fieldset class="follow-up-rule" data-choice="${esc(answer)}">
+        <legend>${esc(answer || 'Fixed rates')}</legend>
+        <div class="two-col">
+          <label class="field">Low rate per unit <input class="control" type="number" min="0" max="${maxEstimateInput}" step="0.01" data-low value="${esc(rate?.low ?? '')}"></label>
+          <label class="field">High rate per unit <input class="control" type="number" min="0" max="${maxEstimateInput}" step="0.01" data-high value="${esc(rate?.high ?? '')}"></label>
+        </div>
+      </fieldset>`;
+    }).join(''));
+  };
+  const updateChoices = (quantityId = quantity.value, choiceId = choice.value, previous = readRates()) => {
+    const questions = currentForm.questions;
+    const options = predicate => questions.flatMap((question, index) => predicate(question)
+      ? [[question.id, question.title || `Question ${index + 1}`]] : []);
+    setOptions(quantity, [['', 'Choose a question'], ...options(question => question.type === 'number')], quantityId);
+    setOptions(choice, [['', 'Use fixed rates'], ...options(question => routingChoices(question).some(Boolean))], choiceId);
+    renderRates(previous);
+  };
+  const rule = currentForm.estimate_rule;
+  enabled.checked = Boolean(rule);
+  fields.hidden = !enabled.checked;
+  unit.value = rule?.unit ?? '';
+  assumptions.value = rule?.assumptions ?? '';
+  updateChoices(rule?.quantityId, rule?.choiceId, rule?.rates);
+  panel.addEventListener('input', markUnsaved);
+  enabled.addEventListener('change', () => { fields.hidden = !enabled.checked; });
+  choice.addEventListener('change', () => {
+    rates.replaceChildren();
+    renderRates([]);
+  });
+  return {
+    updateChoices,
+    read: () => enabled.checked ? {
+      quantityId: quantity.value, choiceId: choice.value, unit: unit.value, assumptions: assumptions.value, rates: readRates(),
+    } : null,
+  };
+}
+
 function renderEditor() {
   const form=currentForm;form.design={...defaults,...form.design};form.questions ||= [];
   editorDirty=false;
   app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell">${header('/')}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav="/">${icon('arrowLeft')}Your forms</a><span aria-hidden="true">/</span><span aria-current="page">Edit form</span></nav><header class="editor-head"><div class="editor-heading"><div class="title-row"><h1 class="editor-title">Edit form</h1><span id="publication-state" class="status-pill" data-tone="${publicationTone(form)}">${publicationLabel(form)}</span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p></div><div class="editor-actions"><span id="save-state" class="save-state" role="status"></span><div class="button-group" role="group" aria-label="Share"><button class="button icon-button" id="preview" aria-label="Preview" title="Preview">${icon('eye')}</button><button class="button icon-button" id="copy-link" aria-label="Copy link" title="Copy link">${icon('link')}</button><button class="button icon-button" id="embed-form" aria-label="Embed on website" title="Embed on website">${icon('code')}</button></div><button class="button" id="save">${icon('save')}Save draft</button><button class="button primary" id="publish">${icon('send')}<span data-label>Publish</span></button></div></header><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">${icon('plus')}Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row">${colorField('primary-color', 'Primary color', form.design.primary)}</div><div class="color-row">${colorField('background-color', 'Background', form.design.background)}</div><div class="color-row">${colorField('text-color', 'Text color', form.design.text)}</div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><div class="input-icon">${icon('image')}<input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"></div><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty"></span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
   mountColorPickers(app);
-  const getSnapshot=()=>editorSnapshot();
+  const getSnapshot=()=>editorSnapshot(estimateEditor.read());
   const saveState = document.querySelector('#save-state');
   const saveButton = document.querySelector('#save');
   const publishButton = document.querySelector('#publish');
@@ -542,8 +616,13 @@ function renderEditor() {
   captureCampaign.checked = form.capture_campaign;
   captureCampaign.addEventListener('change', markUnsaved);
   const updateRoutingChoices = mountFollowUpRouting(markUnsaved);
+  const estimateEditor = mountEstimate(markUnsaved);
+  const updateQuestionChoices = () => {
+    updateRoutingChoices();
+    estimateEditor.updateChoices();
+  };
   document.querySelector('#questions').addEventListener('input', event => {
-    if (event.target.matches('[data-qtitle], [data-option]')) updateRoutingChoices();
+    if (event.target.matches('[data-qtitle], [data-option]')) updateQuestionChoices();
   });
   const updateLogoPreview=()=>{
     const image=document.querySelector('#logo-preview');
@@ -563,7 +642,7 @@ function renderEditor() {
     const container = document.querySelector('#questions');
     container.innerHTML = DOMPurify.sanitize(currentForm.questions.map((q, i) => questionTemplate(q, i, currentForm.questions)).join(''));
     attachQuestionEvents();
-    updateRoutingChoices();
+    updateQuestionChoices();
     const question = id && container.querySelector(`[data-question="${CSS.escape(id)}"]`);
     if (!question) return;
     for (const selector of focusSelectors) {
@@ -783,6 +862,7 @@ function mountRespondent(form,preview,embedded) {
   const answers = Object.create(null);
   let activeId = questions[0]?.id || null;
   let done = false;
+  let estimate;
   let errorMessage = '';
   let submitting = false;
   const submissionId = globalThis.crypto?.randomUUID?.();
@@ -861,7 +941,8 @@ function mountRespondent(form,preview,embedded) {
     let content;
     if (done) {
       content = `<div class="thankyou"><span class="thankyou-mark">${icon('check')}</span><h1 tabindex="-1">${preview ? 'Preview complete' : 'Thank you'}</h1>
-        <p>${preview ? 'No response was recorded. Return to the editor to keep working.' : 'Your response has been submitted.'}</p></div>`;
+        <p>${preview ? 'No response was recorded. Return to the editor to keep working.' : 'Your response has been submitted.'}</p>
+        ${estimate ? `<p><strong>Estimated range</strong></p>${estimateMarkup(estimate)}` : ''}</div>`;
     } else if (!question) {
       content = `<h1>${esc(form.title)}</h1><p class="desc">This form has no questions yet.</p>`;
     } else {
@@ -985,7 +1066,7 @@ function mountRespondent(form,preview,embedded) {
     render();
     const submittingView = app.firstElementChild;
     try {
-      await api(`/api/public/forms/${encodeURIComponent(form.id)}/submit`, {method: 'POST', body: json({answers, version: form.version, submissionId, campaign})});
+      ({ estimate } = await api(`/api/public/forms/${encodeURIComponent(form.id)}/submit`, {method: 'POST', body: json({answers, version: form.version, submissionId, campaign})}));
       done = true;
       stepDirection = 'forward';
     } catch (error) {
@@ -998,8 +1079,14 @@ function mountRespondent(form,preview,embedded) {
   render(undefined, !embedded);
 }
 
+const estimateNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+function estimateMarkup({ low, high, unit, assumptions }) {
+  return `<p>${estimateNumber.format(low)}–${estimateNumber.format(high)} ${esc(unit)}</p><p>${esc(assumptions)}</p>`;
+}
+
 function responseTable(questions, responses, showCampaign) {
   const fields = showCampaign ? campaignFields : [];
+  const showEstimate = responses.some(response => response.estimate);
   const heading = [...questions.map(q => q.title), ...fields].map(title => `<th>${esc(title)}</th>`).join('');
   const rows = responses.map(response => {
     const cells = questions.map(q => `<td data-label="${esc(q.title)}">${esc(response.answers[q.id] ?? '')}</td>`).join('');
@@ -1008,10 +1095,11 @@ function responseTable(questions, responses, showCampaign) {
       ? 'Handled'
       : `<button class="button small" type="button" data-mark-handled="${esc(response.id)}">Mark handled</button>`;
     return `<tr><td data-label="Submitted">${esc(formatDateTime(response.submittedAt))} UTC</td>${cells}${tags}
+      ${showEstimate ? `<td data-label="Estimate">${response.estimate ? estimateMarkup(response.estimate) : ''}</td>` : ''}
       <td data-label="Follow-up queue">${esc(response.queue)}</td><td data-label="Status">${handling}</td></tr>`;
   }).join('');
   return `<div class="responses-table-wrap"><table class="responses-table">
-    <thead><tr><th>Submitted</th>${heading}<th>Follow-up queue</th><th>Status</th></tr></thead><tbody>${rows}</tbody>
+    <thead><tr><th>Submitted</th>${heading}${showEstimate ? '<th>Estimate</th>' : ''}<th>Follow-up queue</th><th>Status</th></tr></thead><tbody>${rows}</tbody>
   </table></div>`;
 }
 

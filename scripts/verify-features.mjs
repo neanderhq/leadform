@@ -19,6 +19,74 @@ async function createPublished(ownerRequest, title, questions) {
   return publication.json();
 }
 
+export async function verifyResponseEstimates({ ownerRequest, origin, page, respondent }) {
+  const form = await createPublished(ownerRequest, 'Fictional quote', [
+    { id: 'plan', title: 'Plan', type: 'multiple', required: true,
+      options: ['Standard', 'Premium'], rules: { Standard: 'quantity' } },
+    { id: 'delivery', title: 'Include delivery?', type: 'yesno', required: true },
+    { id: 'quantity', title: 'Quantity', type: 'number', required: true },
+  ]);
+  const path = `/api/forms/${form.id}`;
+  const button = (view, name) => view.getByRole('button', { name, exact: true });
+  try {
+    await page.goto(`${origin}/edit/${form.id}`);
+    await page.getByLabel('Show an estimated range after submission').check();
+    await page.getByLabel('Quantity question').selectOption('quantity');
+    await page.getByLabel('Rate by answer').selectOption('plan');
+    await page.getByLabel('Estimate units').fill('credits');
+    await page.getByLabel('Assumptions').fill('Fictional rates per unit');
+    for (const [plan, low, high] of [['Standard', '2', '3'], ['Premium', '4', '5']]) {
+      const rates = page.getByRole('group', { name: plan, exact: true });
+      await rates.getByLabel('Low rate per unit').fill(low);
+      await rates.getByLabel('High rate per unit').fill(high);
+    }
+    await button(page, 'Save draft').click();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+    await page.reload();
+    await expect(page.getByRole('group', { name: 'Premium', exact: true }).getByLabel('High rate per unit')).toHaveValue('5');
+    await button(page, 'Publish changes').click();
+    await expect(page.locator('#save-state')).toHaveText('Published');
+
+    const openPremium = async () => {
+      await respondent.goto(`${origin}/f/${form.id}`);
+      await button(respondent, 'Premium').click();
+      await button(respondent, 'Next').click();
+      await button(respondent, 'Yes').click();
+      await button(respondent, 'Next').click();
+    };
+    const finish = async range => {
+      await respondent.getByLabel('Quantity').fill('100');
+      await button(respondent, 'Submit').click();
+      await expect(respondent.getByText(range, { exact: true })).toBeVisible();
+      await expect(respondent.getByText('Fictional rates per unit', { exact: true })).toBeVisible();
+    };
+    await openPremium();
+    await finish('400–500 credits');
+    await openPremium();
+    await button(respondent, 'Back').click();
+    await button(respondent, 'Back').click();
+    await button(respondent, 'Standard').click();
+    await button(respondent, 'Next').click();
+    await finish('200–300 credits');
+
+    await page.goto(`${origin}/responses/${form.id}`);
+    const rows = page.locator('.responses-table tbody tr');
+    await expect(rows).toHaveCount(2);
+    for (const [plan, range] of [['Standard', '200–300 credits'], ['Premium', '400–500 credits']]) {
+      const row = rows.filter({ hasText: plan });
+      await expect(row.getByText(range, { exact: true })).toBeVisible();
+      await expect(row.getByText('Fictional rates per unit', { exact: true })).toBeVisible();
+    }
+    const saved = await (await ownerRequest('post', `${path}/responses/query`, { data: {} })).json();
+    assert.deepEqual(saved.responses.find(response => response.answers.plan === 'Standard').answers, {
+      plan: 'Standard', quantity: '100',
+    });
+    console.log('Response estimates verified in Chromium: owner configuration, both ranges, Back, and persisted owner results.');
+  } finally {
+    await ownerRequest('delete', path);
+  }
+}
+
 export async function verifyFollowUpQueues({ db, ownerRequest, anonymous, origin, page }) {
   const form = await (await ownerRequest('post', '/api/forms', { data: { title: 'Fictional follow-up' } })).json();
   const path = `/api/forms/${form.id}`;

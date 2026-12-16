@@ -2,7 +2,7 @@ import express from 'express';
 import session from 'express-session';
 import connectPgSimple from 'connect-pg-simple';
 import { rateLimit } from 'express-rate-limit';
-import { campaignValue, defaultFollowUpQueue, maxFollowUpRules, maxQueueNameLength, readCampaign, routingChoices, validEmail } from './public/validation.js';
+import { calculateEstimate, campaignValue, defaultFollowUpQueue, maxFollowUpRules, maxQueueNameLength, readCampaign, routingChoices, validEmail, validateEstimateRule } from './public/validation.js';
 import { Pool } from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,6 +84,7 @@ const parseForm = ({ published_snapshot, alerts_recipient_revision: _recipientRe
   questions: JSON.parse(row.questions),
   design: JSON.parse(row.design),
   follow_up_routing: row.follow_up_routing ?? defaultRouting,
+  estimate_rule: row.estimate_rule ?? null,
   published_version: published_snapshot?.version ?? null
 });
 
@@ -356,7 +357,7 @@ app.get('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
   row ? res.json(parseForm(row)) : res.status(404).json({ error: 'Form not found' });
 }));
 app.put('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
-  const { title, description, questions, design, follow_up_routing, capture_campaign } = req.body || {};
+  const { title, description, questions, design, follow_up_routing, capture_campaign, estimate_rule } = req.body || {};
   if (capture_campaign !== undefined && typeof capture_campaign !== 'boolean') {
     return res.status(400).json({ error: 'Campaign capture must be enabled or disabled.' });
   }
@@ -366,7 +367,7 @@ app.put('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
   const savedDesign = { ...defaultDesign, ...design };
   const result = await inTransaction(async client => {
     const { rows: [current] } = await client.query(
-      'SELECT follow_up_routing FROM forms WHERE id=$1 FOR NO KEY UPDATE', [req.params.id],
+      'SELECT follow_up_routing, estimate_rule FROM forms WHERE id=$1 FOR NO KEY UPDATE', [req.params.id],
     );
     if (!current) return { status: 404, error: 'Form not found' };
     const { routing, error } = validateRouting(
@@ -374,11 +375,13 @@ app.put('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
       questions,
     );
     if (error) return { status: 400, error };
+    const estimate = validateEstimateRule(estimate_rule === undefined ? current.estimate_rule : estimate_rule, questions);
+    if (estimate.error) return { status: 400, error: estimate.error };
     const { rows: [row] } = await client.query(
       `UPDATE forms SET title=$1,description=$2,questions=$3,design=$4,follow_up_routing=$5,
-        capture_campaign=COALESCE($6,capture_campaign),updated_at=$7,draft_version=draft_version+1
-        WHERE id=$8 RETURNING *`,
-      [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), JSON.stringify(routing), capture_campaign ?? null, now(), req.params.id],
+        capture_campaign=COALESCE($6,capture_campaign),updated_at=$7,estimate_rule=$8,draft_version=draft_version+1
+        WHERE id=$9 RETURNING *`,
+      [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), JSON.stringify(routing), capture_campaign ?? null, now(), estimate.rule ? JSON.stringify(estimate.rule) : null, req.params.id],
     );
     return { row };
   });
@@ -393,7 +396,7 @@ app.post('/api/forms/:id/publish', ownerOnly, asyncRoute(async (req, res) => {
     UPDATE forms SET published_snapshot=jsonb_build_object(
       'version', draft_version, 'title', title, 'description', description,
       'questions', questions::jsonb, 'design', design::jsonb, 'follow_up_routing', follow_up_routing,
-      'capture_campaign', capture_campaign
+      'capture_campaign', capture_campaign, 'estimate_rule', estimate_rule
     )
     WHERE id=? AND draft_version=? AND jsonb_array_length(questions::jsonb)>0
     RETURNING *
@@ -420,6 +423,7 @@ const formatResponse = row => ({
   id: row.id, answers: JSON.parse(row.answers), submittedAt: row.submitted_at,
   queue: row.follow_up_queue, handledAt: row.handled_at,
   campaign: row.campaign_attribution ?? {},
+  ...(row.estimate ? { estimate: row.estimate } : {}),
 });
 
 app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
@@ -431,7 +435,7 @@ app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
   const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
   if (!form) return res.status(404).json({ error: 'Form not found' });
   const rows = await db.all(`
-    SELECT r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at, r.campaign_attribution
+    SELECT r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at, r.campaign_attribution, r.estimate
     FROM (
       SELECT id, submitted_at FROM responses WHERE form_id=?
       ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
@@ -516,11 +520,12 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
       WITH candidates AS MATERIALIZED (${matching} ORDER BY r.submitted_at DESC, r.id DESC LIMIT ?),
            export_size AS (
              SELECT count(*)::int AS total,
-               COALESCE(sum(octet_length(r.answers) + COALESCE(octet_length(r.campaign_attribution::text), 0)), 0) AS bytes
+               COALESCE(sum(octet_length(r.answers) + COALESCE(octet_length(r.campaign_attribution::text), 0)
+                 + COALESCE(octet_length(r.estimate::text), 0)), 0) AS bytes
              FROM candidates JOIN responses r USING (id)
            )
       SELECT export_size.total, export_size.bytes, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at,
-        r.campaign_attribution
+        r.campaign_attribution, r.estimate
       FROM export_size
       LEFT JOIN candidates c ON export_size.total<=? AND export_size.bytes<=?
       LEFT JOIN responses r ON r.id=c.id
@@ -540,7 +545,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
          response_page AS (
            SELECT * FROM matching ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
          )
-    SELECT response_count.total, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at, r.campaign_attribution
+    SELECT response_count.total, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at, r.campaign_attribution, r.estimate
     FROM (SELECT count(*)::int AS total FROM matching) AS response_count
     LEFT JOIN response_page p ON true
     LEFT JOIN responses r ON r.id=p.id
@@ -632,10 +637,10 @@ const pathForAnswers = (questions, answers) => {
   return path;
 };
 const validate = (question, answer) => {
+  if (answer != null && !['string', 'number'].includes(typeof answer)) return 'Invalid answer';
   const empty = answer === undefined || answer === null || String(answer).trim() === '';
   if (question.required && empty) return 'This question is required';
   if (empty) return null;
-  if (!['string', 'number'].includes(typeof answer)) return 'Invalid answer';
   if (question.type === 'email' && !validEmail(String(answer))) return 'Please enter a valid email address';
   if (question.type === 'number' && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(String(answer).trim())) return 'Please enter a valid number';
   if (question.type === 'multiple' && !(question.options || []).includes(answer)) return 'Please choose an available option';
@@ -660,11 +665,11 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
     const findReplay = async () => {
       if (!token) return null;
       const { rows: [previous] } = await client.query(
-        'SELECT answers FROM responses WHERE id=$1 AND form_id=$2', [responseId, form.id],
+        'SELECT answers, estimate FROM responses WHERE id=$1 AND form_id=$2', [responseId, form.id],
       );
       if (!previous) return null;
       return previous.answers === answers
-        ? { status: 200 }
+        ? { status: 200, estimate: previous.estimate }
         : { status: 409, error: 'This submission was already received with different answers.' };
     };
     const replay = await findReplay();
@@ -676,6 +681,8 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
     if (Buffer.byteLength(answers) > maxResponseBytes) {
       return { status: 413, error: 'Your answers exceed 64 KiB in total. Shorten them and try again.' };
     }
+    const { estimate, error } = calculateEstimate(form.estimate_rule, cleaned);
+    if (error) return { status: 400, error, questionId: form.estimate_rule.quantityId };
 
     // The schema is one workspace. Serialize admission across all its app instances.
     await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema()::text), hashtext('leadform-public-submissions'))");
@@ -700,8 +707,8 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
       && cleaned[rule.questionId] === rule.choice)?.queue ?? routing.defaultQueue;
     const { rows: [saved] } = await client.query(`
       WITH saved AS (
-        INSERT INTO responses (id,form_id,answers,submitted_at,follow_up_queue,campaign_attribution)
-        VALUES ($1,$2,$3,$4,$6,$7)
+        INSERT INTO responses (id,form_id,answers,submitted_at,follow_up_queue,campaign_attribution,estimate)
+        VALUES ($1,$2,$3,$4,$6,$7,$8)
         ON CONFLICT (id) DO NOTHING
         RETURNING id, form_id
       ), queued AS (
@@ -718,7 +725,7 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
       SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
     `, [responseId, form.id, answers, now(),
       alerts.binding && (used.get('alerts') ?? 0) < alertHourlyLimit ? JSON.stringify(alerts.binding) : null,
-      queue, campaign]);
+      queue, campaign, estimate ?? null]);
     if (!saved.id) return (await findReplay()) ?? formChanged;
 
     const charged = saved.queued ? scopes : ['workspace', formScope];
@@ -728,7 +735,7 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
       ON CONFLICT (scope) DO UPDATE SET window_hour=EXCLUDED.window_hour,
         used=CASE WHEN budget.window_hour=EXCLUDED.window_hour THEN budget.used+1 ELSE 1 END
     `, [charged, formScope, form.id, windowHour]);
-    return { status: 200, queued: saved.queued };
+    return { status: 200, queued: saved.queued, estimate };
   });
 }
 
@@ -736,7 +743,7 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   const form = await publicForm(req.params.id);
   if (!form) return res.status(404).json({ error: 'Form not found' });
   const requestedVersion = req.body?.version;
-  if (requestedVersion !== undefined && requestedVersion !== form.version) {
+  if ((form.estimate_rule || requestedVersion !== undefined) && requestedVersion !== form.version) {
     return res.status(formChanged.status).json({ error: formChanged.error });
   }
   const questions = form.questions;
@@ -765,7 +772,7 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   }
   if (path.at(-1) && nextId(questions.find(item => item.id === path.at(-1)), cleaned[path.at(-1)], questions, questions.findIndex(q => q.id === path.at(-1))) !== null) return res.status(400).json({ error: 'Form is not complete' });
   const token = req.body?.submissionId;
-  if (token !== undefined && (typeof token !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(token))) {
+  if ((form.estimate_rule || token !== undefined) && (typeof token !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(token))) {
     return res.status(400).json({ error: 'Invalid submission identifier' });
   }
   const responseId = token
@@ -773,14 +780,14 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
     : crypto.randomUUID();
   const tags = readCampaign(form.capture_campaign === true ? req.body?.campaign : null);
   const campaign = Object.keys(tags).length ? tags : null;
-  const { status, error, questionId, retryAfter, queued } = await savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer, campaign });
+  const { status, error, questionId, retryAfter, queued, estimate } = await savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer, campaign });
   if (error) {
     if (retryAfter !== undefined) res.set('Retry-After', String(retryAfter));
     return res.status(status).json({ error, questionId });
   }
   // Keep the first send in the request. The queue can pick it up if the request exits early.
   if (queued) await alerts.processQueue(queued);
-  res.json({ ok: true });
+  res.json({ ok: true, ...(estimate ? { estimate } : {}) });
 }));
 
 app.get(/^\/embed\/[^/]+$/, (_req, res) => {
