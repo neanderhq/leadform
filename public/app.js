@@ -438,7 +438,10 @@ function mountFollowUpRouting(markUnsaved) {
         <legend>Rule ${index + 1}</legend>
         <div class="two-col">
           <label class="field"><span class="label">Choice question</span><select class="control" data-routing-question></select></label>
-          <label class="field"><span class="label">Answer</span><select class="control" data-routing-choice></select></label>
+          <div class="field">
+            <label class="label" for="follow-up-answer-${index}">Answer</label>
+            <select class="control" id="follow-up-answer-${index}" data-routing-choice></select>
+          </div>
         </div>
         <label class="field"><span class="label">Queue name</span>
           <input class="control" data-routing-name value="${esc(rule.queue)}" maxlength="${maxQueueNameLength}">
