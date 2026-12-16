@@ -15,7 +15,8 @@ import { startAuthEmulator } from './test-native-auth.mjs';
 import { startPublisherFixture } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
-  startControlledAlertProvider, verifyFollowUpQueues, verifyInlineEmbed, verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
+  startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
+  verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
 
 const exec = promisify(execFile);
@@ -128,7 +129,9 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
     `);
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
-    const migratedResponses = responsesBefore.rows.map(row => ({ ...row, follow_up_queue: 'General', handled_at: null }));
+    const migratedResponses = responsesBefore.rows.map(row => ({
+      ...row, follow_up_queue: 'General', handled_at: null, campaign_attribution: null,
+    }));
     await startRuntime({
       ...provider.config,
       DATABASE_URL: schemaUrl(runtimeDatabase, schema),
@@ -409,6 +412,8 @@ try {
   assert.equal((await json(await context.request.get(`${origin.origin}/api/session`))).owner, true, 'Owner session must survive restart');
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}`))).title, 'Project enquiry — edited');
   assert.equal((await json(await context.request.get(`${origin.origin}/api/forms/${fixture.id}/responses`))).responses.length, 3);
+  // Exercise campaign attribution with the fresh API budget from the restart above.
+  await verifyCampaignAttribution({ ownerRequest, anonymous, origin: origin.origin, page, respondent });
   // Persisted editor content must remain inert in both owner and public views.
   const hostileId = 'q"/><img src=x onerror="window.__xss=1">';
   const hostileForm = await json(await ownerRequest('post', `/api/forms`, { data: { title: '<img src=x onerror="window.__xss=1">' } }), 201);
