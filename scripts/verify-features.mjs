@@ -281,6 +281,24 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
   console.log('Response filters verified: literal search, UTC boundaries, legacy pagination, CSV ordering and size limits, reload/reset, keyboard and owner/form boundaries.');
 }
 
+async function startEmbedHost(render) {
+  const host = createServer((_request, reply) => {
+    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
+    reply.end(render());
+  });
+  await new Promise((resolve, reject) => {
+    host.once('error', reject);
+    host.listen(0, '127.0.0.1', () => {
+      host.off('error', reject);
+      resolve();
+    });
+  });
+  return {
+    url: `http://127.0.0.1:${host.address().port}`,
+    close: () => new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve())),
+  };
+}
+
 export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page }) {
   const questions = [{ id: 'email', title: 'Contact email', type: 'email', required: true }];
   const response = await ownerRequest('post', '/api/forms', { data: { title: 'Copper Finch studio' } });
@@ -290,14 +308,10 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
   const embed = `${origin}/embed/${form.id}`;
   const nested = await anonymous.newPage();
   let snippet = `<iframe title="Leadform response form" src="${embed}"></iframe>`;
-  const host = createServer((_request, reply) => {
-    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
-    reply.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const host = await startEmbedHost(() =>
+    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Fictional studio</title><style>body{margin:12px;font:16px system-ui}button{margin-bottom:12px}</style>
       <main><h1>Copper Finch studio</h1><button autofocus>Before form</button>${snippet}<button>After form</button></main></html>`);
-  });
-  await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
-  const hostOrigin = `http://127.0.0.1:${host.address().port}`;
   try {
     const saveDraft = async (earlier, title) => {
       const saved = await ownerRequest('put', `/api/forms/${form.id}`, { data: { ...earlier, title, questions } });
@@ -312,7 +326,7 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     const draft = await saveDraft(form, form.title);
     await page.goto(editor);
     await expect(page.getByRole('button', { name: 'Embed on website' })).toBeDisabled();
-    await nested.goto(hostOrigin);
+    await nested.goto(host.url);
     const frame = nested.frameLocator('iframe');
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
     await capture(nested, 'embed-phone-unavailable');
@@ -372,7 +386,7 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
   } finally {
     await nested.close();
-    await new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve()));
+    await host.close();
     await ownerRequest('delete', `/api/forms/${form.id}`);
   }
   console.log('Inline embed verified: external host, publication boundary, protected pages, 375px fit, keyboard recovery, persisted response and deletion.');
@@ -431,14 +445,26 @@ export async function verifyCampaignAttribution({ ownerRequest, anonymous, origi
   await respondent.goto(`${link}?${socialTags}`);
   await complete(respondent, 'Social enquiry');
 
-  // Fulfill a navigation to a permitted loopback ancestor without an external host.
-  const host = 'http://127.0.0.1:8081/campaign-fixture';
-  await respondent.route(host, route => route.fulfill({
-    contentType: 'text/html; charset=utf-8',
-    body: `<!doctype html><iframe title="Fictional enquiries" src="${origin}/embed/${form.id}?utm_source=Partner&amp;utm_campaign=Referral"></iframe>`,
-  }), { times: 1 });
-  await respondent.goto(host);
-  await complete(respondent.frameLocator('iframe'), 'Partner enquiry');
+  const embedUrl = `${origin}/embed/${form.id}?utm_source=Partner&utm_campaign=Referral`;
+  const host = await startEmbedHost(() =>
+    `<!doctype html><iframe title="Fictional enquiries" src="${embedUrl.replaceAll('&', '&amp;')}"></iframe>`);
+  try {
+    const embedNavigation = respondent.waitForResponse(
+      reply => reply.url() === embedUrl && reply.request().isNavigationRequest(), { timeout: 10000 },
+    );
+    const [hostResponse, embedResponse] = await Promise.all([
+      respondent.goto(`${host.url}/?utm_source=Host`), embedNavigation,
+    ]);
+    assert.equal(hostResponse.status(), 200, 'The fixture host serves the outer page');
+    assert.equal(embedResponse.status(), 200, 'The iframe navigates to the tagged embed URL');
+    const frame = respondent.frameLocator('iframe');
+    await expect(frame.getByRole('heading', { name: form.title })).toBeVisible();
+    const submitted = respondent.waitForRequest(request => request.url() === `${publicPath}/submit` && request.method() === 'POST', { timeout: 10000 });
+    const [, request] = await Promise.all([complete(frame, 'Partner enquiry'), submitted]);
+    assert.deepEqual(request.postDataJSON().campaign, { utm_source: 'Partner', utm_campaign: 'Referral' });
+  } finally {
+    await host.close();
+  }
   await respondent.goto(link);
   await complete(respondent, 'Plain enquiry');
 
@@ -498,7 +524,7 @@ export async function verifyCampaignAttribution({ ownerRequest, anonymous, origi
   for (const [method, suffix] of [['get', ''], ['post', '/query']]) {
     assert.equal((await anonymous.request[method](`${origin}${ownerPath}/responses${suffix}`)).status(), 401);
   }
-  // On failure the suite drops its disposable schema. Cleanup here cannot mask an assertion.
+  // Delete through the owner API after the assertions so a cleanup error cannot mask a failure.
   assert.ok((await ownerRequest('delete', ownerPath)).ok());
   console.log('Campaign attribution verified: tagged links and iframe, blank results, source-filtered CSV, replay, opt-out and owner-only access.');
 }
