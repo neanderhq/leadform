@@ -13,7 +13,9 @@ async function capture(page, name) {
 
 async function createPublished(ownerRequest, title, questions) {
   const form = await (await ownerRequest('post', '/api/forms', { data: { title } })).json();
-  const saved = await (await ownerRequest('put', `/api/forms/${form.id}`, { data: { ...form, questions } })).json();
+  const draft = await ownerRequest('put', `/api/forms/${form.id}`, { data: { ...form, questions } });
+  assert.equal(draft.status(), 200, 'Save the published form fixture');
+  const saved = await draft.json();
   const publication = await ownerRequest('post', `/api/forms/${form.id}/publish`, { data: { version: saved.draft_version } });
   assert.ok(publication.ok());
   return publication.json();
@@ -22,8 +24,8 @@ async function createPublished(ownerRequest, title, questions) {
 export async function verifyResponseEstimates({ ownerRequest, origin, page, respondent }) {
   const form = await createPublished(ownerRequest, 'Fictional quote', [
     { id: 'plan', title: 'Plan', type: 'multiple', required: true,
-      options: ['Standard', 'Premium'], rules: { Standard: 'quantity' } },
-    { id: 'delivery', title: 'Include delivery?', type: 'yesno', required: true },
+      options: ['Standard', 'Premium'], rules: { Standard: 'quantity' }, defaultNext: '' },
+    { id: 'delivery', title: 'Include delivery?', type: 'yesno', required: true, defaultNext: '' },
     { id: 'quantity', title: 'Quantity', type: 'number', required: true },
   ]);
   const path = `/api/forms/${form.id}`;
@@ -81,7 +83,49 @@ export async function verifyResponseEstimates({ ownerRequest, origin, page, resp
     assert.deepEqual(saved.responses.find(response => response.answers.plan === 'Standard').answers, {
       plan: 'Standard', quantity: '100',
     });
-    console.log('Response estimates verified in Chromium: owner configuration, both ranges, Back, and persisted owner results.');
+
+    const [plan, ...remainingQuestions] = form.questions;
+    const fixedRule = {
+      quantityId: 'quantity', choiceId: '', unit: 'credits', assumptions: 'Fictional rates per unit',
+      rates: [{ choice: '', low: 6, high: 7 }],
+    };
+    const fixedDraft = await ownerRequest('put', path, { data: {
+      ...form, questions: [{ ...plan, rules: { ...plan.rules, Premium: 'end' } }, ...remainingQuestions],
+      estimate_rule: fixedRule,
+    } });
+    assert.equal(fixedDraft.status(), 200, 'Save the fixed-rate fixture');
+    const fixedPublication = await ownerRequest('post', `${path}/publish`, {
+      data: { version: (await fixedDraft.json()).draft_version },
+    });
+    assert.equal(fixedPublication.status(), 200, 'Publish the fixed-rate fixture');
+
+    const openQuantity = async () => {
+      await respondent.goto(`${origin}/f/${form.id}`);
+      await button(respondent, 'Standard').click();
+      await button(respondent, 'Next').click();
+    };
+    await openQuantity();
+    await finish('600–700 credits');
+    await page.reload();
+    await expect(rows.getByText('600–700 credits', { exact: true })).toBeVisible();
+
+    await openQuantity();
+    await respondent.getByLabel('Quantity').fill('100');
+    await button(respondent, 'Back').click();
+    await button(respondent, 'Premium').click();
+    await button(respondent, 'Submit').click();
+    await expect(respondent.getByRole('heading', { name: 'Thank you', exact: true })).toBeVisible();
+    await expect(respondent.getByText('Your response has been submitted.', { exact: true })).toBeVisible();
+    await expect(respondent.getByText('Estimated range', { exact: true })).toHaveCount(0);
+
+    const result = await ownerRequest('post', `${path}/responses/query`, { data: {} });
+    assert.equal(result.status(), 200);
+    const { responses, total } = await result.json();
+    assert.equal(total, 4);
+    const withoutEstimate = responses.filter(response => !Object.hasOwn(response, 'estimate'));
+    assert.equal(withoutEstimate.length, 1);
+    assert.deepEqual(withoutEstimate[0].answers, { plan: 'Premium' });
+    console.log('Response estimates verified in Chromium: owner configuration, choice and fixed rates, skipped quantity after Back, and persisted owner results.');
   } finally {
     await ownerRequest('delete', path);
   }

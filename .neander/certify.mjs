@@ -42,16 +42,16 @@ async function verifyResponseEstimates() {
   const publicPath = `/api/public/forms/${form.id}`;
   const questions = [
     { id: 'plan', title: 'Plan', type: 'multiple', required: true,
-      options: ['Standard', 'Premium'], rules: { Standard: 'quantity' } },
-    { id: 'delivery', title: 'Include delivery?', type: 'yesno', required: true },
+      options: ['Standard', 'Premium'], rules: { Standard: 'quantity' }, defaultNext: '' },
+    { id: 'delivery', title: 'Include delivery?', type: 'yesno', required: true, defaultNext: '' },
     { id: 'quantity', title: 'Quantity', type: 'number', required: true },
   ];
   const rule = {
     quantityId: 'quantity', choiceId: 'plan', unit: 'credits', assumptions: 'Fictional rates per unit',
     rates: [{ choice: 'Standard', low: 2, high: 3 }, { choice: 'Premium', low: 4, high: 5 }],
   };
-  const save = async (estimate_rule, expected = 200) =>
-    (await app(path, expected, 'PUT', { title, design: form.design, questions, estimate_rule })).json();
+  const save = async (estimate_rule, expected = 200, draftQuestions = questions) =>
+    (await app(path, expected, 'PUT', { title, design: form.design, questions: draftQuestions, estimate_rule })).json();
   const publish = async draft => {
     await app(`${path}/publish`, 200, 'POST', { version: draft.draft_version });
     return draft.draft_version;
@@ -92,6 +92,20 @@ async function verifyResponseEstimates() {
     assert.deepEqual(saved.find(response => response.answers.plan === 'Standard').estimate, expected(200, 300));
     assert.deepEqual(saved.find(response => response.answers.plan === 'Premium').estimate, expected(400, 500));
     console.log('Response estimates verified: 100 units returned 200–300 and 400–500 credits. Both owner results match, with draft, final path, validation, and replay checks.');
+
+    const [plan, ...remainingQuestions] = questions;
+    const fixedDraft = await save({ ...rule, choiceId: '', rates: [{ choice: '', low: 6, high: 7 }] }, 200, [
+      { ...plan, rules: { ...plan.rules, Premium: 'end' } }, ...remainingQuestions,
+    ]);
+    const fixedVersion = await publish(fixedDraft);
+    assert.deepEqual(await submit(submission(fixedVersion, 'Standard')), { ok: true, estimate: expected(600, 700) });
+    assert.deepEqual(await submit(submission(fixedVersion, 'Premium')), { ok: true }, 'Ignore a supplied quantity outside the final path');
+    const fixedResults = await (await app(`${path}/responses/query`, 200, 'POST', {})).json();
+    assert.equal(fixedResults.total, 6);
+    assert.deepEqual(fixedResults.responses.find(response => response.estimate?.low === 600)?.estimate, expected(600, 700));
+    const skippedQuantity = fixedResults.responses.find(response => response.answers.plan === 'Premium' && !response.estimate);
+    assert.deepEqual(skippedQuantity?.answers, { plan: 'Premium' });
+    console.log('Fixed-rate estimate verified: 100 units returned and saved 600–700 credits, and the path that skipped quantity saved no estimate.');
   } finally {
     await app(path, 200, 'DELETE');
   }

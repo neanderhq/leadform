@@ -148,7 +148,7 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
     const migratedResponses = responsesBefore.rows.map(row => ({
       ...row, answers: row.id === 'old-archive' ? JSON.stringify(repairedAnswers) : row.answers,
-      follow_up_queue: 'General', handled_at: null, campaign_attribution: null,
+      follow_up_queue: 'General', handled_at: null, campaign_attribution: null, estimate: null,
     }));
     await startRuntime({
       ...provider.config,
