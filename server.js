@@ -755,6 +755,10 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
     if (error) return res.status(400).json({ error, questionId: id });
     if (answer !== undefined && answer !== null) {
       const value = String(answer);
+      // PostgreSQL JSONB cannot represent null characters or unpaired surrogates.
+      if (/[\u0000\uD800-\uDFFF]/u.test(value)) {
+        return res.status(400).json({ error: 'This answer contains unsupported characters.', questionId: id });
+      }
       if (Buffer.byteLength(value) > maxAnswerBytes) oversizedAnswer ??= id;
       cleaned[id] = value;
     }

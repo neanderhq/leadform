@@ -127,10 +127,28 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         ('old-queued','{"to":["old@example.invalid"]}','queued',0,NULL),
         ('old-uncertain','{"to":["old@example.invalid"]}','sending',1,NULL);
     `);
+    const existingArchiveId = '__archived_field_6e006f007400650073000000';
+    const historicalAnswers = {
+      notes: 'Fictional live notes',
+      [existingArchiveId]: 'An existing answer',
+      'notes\0': 'Fictional \0\ud800archived notes\udc00 🌿 \\u0000',
+      'notes\ud800': 'A distinct archived answer',
+    };
+    const repairedAnswers = {
+      notes: historicalAnswers.notes,
+      [existingArchiveId]: historicalAnswers[existingArchiveId],
+      [`${existingArchiveId}_1`]: 'Fictional archived notes 🌿 \\u0000',
+      __archived_field_6e006f0074006500730000d8: 'A distinct archived answer',
+    };
+    await legacyDb.query(`
+      INSERT INTO responses (id,form_id,answers,submitted_at)
+      VALUES ('old-archive','legacy-form',$1,'2026-11-19')
+    `, [JSON.stringify(historicalAnswers)]);
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
     const migratedResponses = responsesBefore.rows.map(row => ({
-      ...row, follow_up_queue: 'General', handled_at: null, campaign_attribution: null,
+      ...row, answers: row.id === 'old-archive' ? JSON.stringify(repairedAnswers) : row.answers,
+      follow_up_queue: 'General', handled_at: null, campaign_attribution: null,
     }));
     await startRuntime({
       ...provider.config,
@@ -157,17 +175,34 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         headers: { origin: origin.origin, 'x-csrf-token': state.csrfToken },
         data: { username: 'admin', password: environment.OWNER_PASSWORD },
       }));
+      const page = await owner.newPage();
+      await page.goto(origin.origin + '/responses/legacy-form');
+      const search = page.getByRole('searchbox', { name: 'Search answers' });
+      await search.fill('Fictional live notes');
+      await search.press('Enter');
+      await expect(page.locator('#response-count')).toHaveText('1 matching response');
+      await expect(page.getByRole('cell', { name: 'Fictional live notes', exact: true })).toBeVisible();
+      const downloading = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Export CSV' }).click();
+      const csv = await readFile(await (await downloading).path(), 'utf8');
+      assert.deepEqual(csv.split('\r\n'), ['\uFEFF"Submitted","Notes"', '"2026-11-19","Fictional live notes"']);
     } finally { await owner.close(); }
-    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, migratedResponses);
     assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
-    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
-    const response = await fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
-      method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({
-        version:1, submissionId:randomUUID(), answers:{ notes:'Fictional submission after upgrade' },
-      }),
+    const submit = notes => fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 1, submissionId: randomUUID(), answers: { notes } }),
     });
+    for (const notes of ['Fictional\0notes', 'Fictional\ud800notes', 'Fictional\udc00notes']) {
+      const response = await submit(notes);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).questionId, 'notes');
+    }
+    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, migratedResponses);
+    if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
+    const response = await submit('Fictional submission after upgrade 🌿');
     assert.equal(response.status, 200);
-    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, 4);
+    assert.equal((await legacyDb.query('SELECT count(*)::int AS count FROM responses')).rows[0].count, migratedResponses.length + 1);
+    console.log('Legacy answer migration and field validation verified with owner search and filtered CSV export.');
     if (authorizedRecipient) {
       await expect.poll(() => provider.requests.length).toBe(1);
       assert.deepEqual(provider.requests[0].Destination.ToAddresses, [authorizedRecipient]);
