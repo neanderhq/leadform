@@ -15,7 +15,8 @@ import { startAuthEmulator } from './test-native-auth.mjs';
 import { startPublisherFixture } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
-  startControlledAlertProvider, verifyFollowUpQueues, verifyInlineEmbed, verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
+  startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
+  verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
 
 const exec = promisify(execFile);
@@ -128,7 +129,9 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
     `);
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
-    const migratedResponses = responsesBefore.rows.map(row => ({ ...row, follow_up_queue: 'General', handled_at: null }));
+    const migratedResponses = responsesBefore.rows.map(row => ({
+      ...row, follow_up_queue: 'General', handled_at: null, campaign_attribution: null,
+    }));
     await startRuntime({
       ...provider.config,
       DATABASE_URL: schemaUrl(runtimeDatabase, schema),
@@ -397,6 +400,7 @@ try {
   await verifyResponseFilters({ db, ownerRequest, anonymous, origin: origin.origin, page });
   await verifyFollowUpQueues({ db, ownerRequest, anonymous, origin: origin.origin, page });
   await verifyInlineEmbed({ ownerRequest, anonymous, origin: origin.origin, page });
+  await verifyCampaignAttribution({ ownerRequest, anonymous, origin: origin.origin, page });
   await verifyUnconfiguredAlerts({ db, ownerRequest, origin: origin.origin, page });
 
   const deletedForm = (await db.query('SELECT * FROM forms WHERE id=$1', ['sample-event-registration'])).rows[0];

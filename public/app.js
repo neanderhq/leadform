@@ -1,3 +1,4 @@
+import { campaignFields, cleanCampaignAttribution, maxCampaignValueLength } from './validation.js';
 import { maxFollowUpRules, maxQueueNameLength, routingChoices, validEmail } from './validation.js';
 const app = document.querySelector('#app');
 const questionTypes = [['short','Short text'],['email','Email'],['number','Number'],['multiple','Multiple choice'],['yesno','Yes / No'],['rating','Rating (1–5)']];
@@ -288,7 +289,8 @@ function editorSnapshot() {
     return question;
   });
   const design={primary:document.querySelector('#primary-color')?.value||currentForm.design?.primary||defaults.primary,background:document.querySelector('#background-color')?.value||currentForm.design?.background||defaults.background,text:document.querySelector('#text-color')?.value||currentForm.design?.text||defaults.text,logo:document.querySelector('#logo-url')?.value??currentForm.design?.logo??''};
-  return {...currentForm,title,description,questions,design};
+  const capture_campaign = document.querySelector('#capture-campaign').checked;
+  return {...currentForm,title,description,questions,design,capture_campaign};
 }
 // Leave preview for the page it was opened from: the editor tab that opened it when that tab is still
 // open, otherwise the page recorded when Preview was clicked, otherwise the form's editor.
@@ -495,7 +497,7 @@ function mountFollowUpRouting(markUnsaved) {
 function renderEditor() {
   const form=currentForm;form.design={...defaults,...form.design};form.questions ||= [];
   editorDirty=false;
-  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell">${header('/')}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav="/">${icon('arrowLeft')}Your forms</a><span aria-hidden="true">/</span><span aria-current="page">Edit form</span></nav><header class="editor-head"><div class="editor-heading"><div class="title-row"><h1 class="editor-title">Edit form</h1><span id="publication-state" class="status-pill" data-tone="${publicationTone(form)}">${publicationLabel(form)}</span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p></div><div class="editor-actions"><span id="save-state" class="save-state" role="status"></span><div class="button-group" role="group" aria-label="Share"><button class="button icon-button" id="preview" aria-label="Preview" title="Preview">${icon('eye')}</button><button class="button icon-button" id="copy-link" aria-label="Copy link" title="Copy link">${icon('link')}</button><button class="button icon-button" id="embed-form" aria-label="Embed on website" title="Embed on website">${icon('code')}</button></div><button class="button" id="save">${icon('save')}Save draft</button><button class="button primary" id="publish">${icon('send')}<span data-label>Publish</span></button></div></header><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">${icon('plus')}Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row">${colorField('primary-color', 'Primary color', form.design.primary)}</div><div class="color-row">${colorField('background-color', 'Background', form.design.background)}</div><div class="color-row">${colorField('text-color', 'Text color', form.design.text)}</div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><div class="input-icon">${icon('image')}<input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"></div><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty"></span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
+  app.innerHTML=DOMPurify.sanitize(`<main class="shell editor-shell">${header('/')}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav="/">${icon('arrowLeft')}Your forms</a><span aria-hidden="true">/</span><span aria-current="page">Edit form</span></nav><header class="editor-head"><div class="editor-heading"><div class="title-row"><h1 class="editor-title">Edit form</h1><span id="publication-state" class="status-pill" data-tone="${publicationTone(form)}">${publicationLabel(form)}</span></div><p class="editor-sharing-note">Save draft to keep your edits private. Publish updates the form at its public link.</p></div><div class="editor-actions"><span id="save-state" class="save-state" role="status"></span><div class="button-group" role="group" aria-label="Share"><button class="button icon-button" id="preview" aria-label="Preview" title="Preview">${icon('eye')}</button><button class="button icon-button" id="copy-link" aria-label="Copy link" title="Copy link">${icon('link')}</button><button class="button icon-button" id="embed-form" aria-label="Embed on website" title="Embed on website">${icon('code')}</button></div><button class="button" id="save">${icon('save')}Save draft</button><button class="button primary" id="publish">${icon('send')}<span data-label>Publish</span></button></div></header><div class="editor-layout"><section><div class="panel"><div class="field"><label for="form-title">Form title</label><input id="form-title" class="control" value="${esc(form.title)}" maxlength="200"></div><div class="field"><label for="form-description">Description</label><textarea id="form-description" class="control">${esc(form.description)}</textarea></div><label class="toggle"><input id="capture-campaign" type="checkbox" aria-describedby="campaign-help" ${form.capture_campaign ? 'checked' : ''}> Capture campaign attribution</label><p class="hint" id="campaign-help">Publish to collect campaign tags from form links and iframe URLs. Supported tags are ${campaignFields.join(', ')}.</p></div><div class="panel" style="margin-top:16px"><p class="section-label">Questions</p><div id="questions">${form.questions.map((q,i)=>questionTemplate(q,i,form.questions)).join('')}</div><button class="button" id="add-question">${icon('plus')}Add question</button></div></section><aside class="panel side-panel"><p class="section-label">Design</p><div class="color-row">${colorField('primary-color', 'Primary color', form.design.primary)}</div><div class="color-row">${colorField('background-color', 'Background', form.design.background)}</div><div class="color-row">${colorField('text-color', 'Text color', form.design.text)}</div><div class="field" style="margin-top:18px"><label for="logo-url">Logo image URL</label><div class="input-icon">${icon('image')}<input id="logo-url" class="control" type="url" placeholder="https://…" value="${esc(form.design.logo)}"></div><div class="logo-preview-wrap"><img id="logo-preview" alt="Logo preview"><span id="logo-preview-empty"></span></div></div><p class="hint">Preview includes unsaved edits. Respondents see the published version.</p></aside></div></main>`);
   mountColorPickers(app);
   const getSnapshot=()=>editorSnapshot();
   const saveState = document.querySelector('#save-state');
@@ -530,6 +532,7 @@ function renderEditor() {
     updatePublication();
     document.querySelectorAll('[data-question-error]').forEach(error => error.textContent = '');
   };
+  document.querySelector('#capture-campaign').addEventListener('change', markUnsaved);
   const updateRoutingChoices = mountFollowUpRouting(markUnsaved);
   document.querySelector('#questions').addEventListener('input', event => {
     if (event.target.matches('[data-qtitle], [data-option]')) updateRoutingChoices();
@@ -694,7 +697,7 @@ function showEmbedSnippet(id, trigger) {
   dialog.setAttribute('aria-labelledby', 'embed-heading');
   dialog.innerHTML = DOMPurify.sanitize(`
     <h2 id="embed-heading">Embed on your website</h2>
-    <p class="muted">Paste this code into an HTML block on your website. The embed uses the published form.</p>
+    <p class="muted">Paste this code into an HTML block on your website. The embed uses the published form. To tag an embed when campaign capture is enabled, add <code>?utm_source=partner&amp;amp;utm_campaign=spring</code> to the iframe’s <code>src</code>.</p>
     <div class="field">
       <label for="embed-code">Embed code</label>
       <textarea id="embed-code" rows="6" readonly></textarea>
@@ -774,6 +777,10 @@ function mountRespondent(form,preview,embedded) {
   let errorMessage = '';
   let submitting = false;
   const submissionId = globalThis.crypto?.randomUUID?.();
+  const params = new URLSearchParams(location.search);
+  const campaign = !preview && form.capture_campaign === true
+    ? cleanCampaignAttribution(Object.fromEntries(campaignFields.map(field => [field, params.get(field)])))
+    : undefined;
   const design={...defaults,...(form.design||{})};
   const color = (value, fallback) => /^#[\da-f]{6}$/i.test(String(value)) ? value : fallback;
   const css=`--primary:${color(design.primary, defaults.primary)};--bg:${color(design.background, defaults.background)};--text:${color(design.text, defaults.text)}`;
@@ -968,7 +975,7 @@ function mountRespondent(form,preview,embedded) {
     render();
     const submittingView = app.firstElementChild;
     try {
-      await api(`/api/public/forms/${encodeURIComponent(form.id)}/submit`, {method: 'POST', body: json({answers, version: form.version, submissionId})});
+      await api(`/api/public/forms/${encodeURIComponent(form.id)}/submit`, {method: 'POST', body: json({answers, version: form.version, submissionId, campaign})});
       done = true;
       stepDirection = 'forward';
     } catch (error) {
@@ -981,14 +988,16 @@ function mountRespondent(form,preview,embedded) {
   render(undefined, !embedded);
 }
 
-function responseTable(questions, responses) {
-  const heading = questions.map(q => `<th>${esc(q.title)}</th>`).join('');
+function responseTable(questions, responses, showCampaign) {
+  const fields = showCampaign ? campaignFields : [];
+  const heading = [...questions.map(q => q.title), ...fields].map(title => `<th>${esc(title)}</th>`).join('');
   const rows = responses.map(response => {
     const cells = questions.map(q => `<td data-label="${esc(q.title)}">${esc(response.answers[q.id] ?? '')}</td>`).join('');
+    const campaign = fields.map(field => `<td data-label="${field}">${esc(response.campaign[field] ?? '')}</td>`).join('');
     const handling = response.handledAt
       ? 'Handled'
       : `<button class="button small" type="button" data-mark-handled="${esc(response.id)}">Mark handled</button>`;
-    return `<tr><td data-label="Submitted">${esc(formatDateTime(response.submittedAt))} UTC</td>${cells}
+    return `<tr><td data-label="Submitted">${esc(formatDateTime(response.submittedAt))} UTC</td>${cells}${campaign}
       <td data-label="Follow-up queue">${esc(response.queue)}</td><td data-label="Status">${handling}</td></tr>`;
   }).join('');
   return `<div class="responses-table-wrap"><table class="responses-table">
@@ -1029,7 +1038,7 @@ async function responsesView(id) {
   const responsesEndpoint = `/api/forms/${encodeURIComponent(id)}/responses`;
   const endpoint = responsesEndpoint + '/query';
   const query = values => api(endpoint, {method:'POST',body:json(values)});
-  const emptyFilters = {search:'',from:'',to:'',queue:''};
+  const emptyFilters = {search:'',from:'',to:'',queue:'',source:''};
   try {
     const alertsEndpoint = `/api/forms/${encodeURIComponent(id)}/alerts`;
     const [form, initial, alertStatus] = await Promise.all([
@@ -1073,7 +1082,8 @@ async function responsesView(id) {
           <div class="input-icon toolbar-search">${icon('search')}<input id="response-search" class="control" name="search" type="search" maxlength="200" placeholder="Search responses"></div>
           <div class="popover-wrap">
             <button class="button" type="button" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle>${icon('filter')}Filter<span class="filter-count" data-filter-count aria-hidden="true" hidden></span></button>
-            <div class="popover filter-popover" role="dialog" aria-label="Filter by date" data-popover-panel hidden>
+            <div class="popover filter-popover" role="dialog" aria-label="${initial.showCampaign ? 'Filter by date or campaign source' : 'Filter by date'}" data-popover-panel hidden>
+              ${initial.showCampaign ? `<div class="field"><label for="response-source">Campaign source (exact match)</label><input id="response-source" class="control" name="source" type="text" maxlength="${maxCampaignValueLength}"></div>` : ''}
               <div class="calendar-pair">
                 <div class="calendar-field"><label for="response-from">From date (UTC)</label><input id="response-from" class="control" name="from" type="date"><div class="calendar" data-calendar="response-from"></div></div>
                 <div class="calendar-field"><label for="response-to">To date (UTC)</label><input id="response-to" class="control" name="to" type="date"><div class="calendar" data-calendar="response-to"></div></div>
@@ -1118,7 +1128,7 @@ async function responsesView(id) {
       if (message) error.focus();
     };
     const render = () => {
-      const filtered = Boolean(active.search || active.from || active.to || active.queue);
+      const filtered = Boolean(active.search || active.from || active.to || active.queue || active.source);
       const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
       count.textContent = `${data.total} ${filtered ? 'matching' : 'completed'} ${data.total === 1 ? 'response' : 'responses'}`;
       const criteria = [];
@@ -1126,15 +1136,16 @@ async function responsesView(id) {
       if (active.from) criteria.push(`from ${active.from}`);
       if (active.to) criteria.push(`through ${active.to}`);
       if (active.queue) criteria.push(`Queue “${active.queue}”`);
+      if (active.source) criteria.push(`Campaign source “${active.source}”`);
       queueFilter.replaceChildren(new Option('All queues', ''), ...data.queues.map(queue => new Option(queue, queue)));
       queueFilter.value = active.queue;
       applied.textContent = criteria.join(' · ');
       applied.hidden = !filtered;
       document.querySelector('#response-count-pill').textContent = String(data.total);
-      const dateFilters = [active.from, active.to].filter(Boolean).length;
+      const filterCount = [active.from, active.to, active.source].filter(Boolean).length;
       const badge = document.querySelector('[data-filter-count]');
-      badge.textContent = String(dateFilters);
-      badge.hidden = dateFilters === 0;
+      badge.textContent = String(filterCount);
+      badge.hidden = filterCount === 0;
 
       exportButton.disabled = pending || data.total === 0;
       previous.disabled = pending || page === 1;
@@ -1142,7 +1153,7 @@ async function responsesView(id) {
       pager.hidden = pages === 1;
       pageNumber.textContent = `Page ${page} of ${pages}`;
       results.innerHTML = DOMPurify.sanitize(data.responses.length
-        ? responseTable(data.questions, data.responses)
+        ? responseTable(data.questions, data.responses, data.showCampaign)
         : filtered
           ? '<section class="empty"><h2>No matching responses</h2><p>Change your search or clear the filters to see other responses.</p></section>'
           : '<section class="empty"><h2>No responses yet</h2><p>Completed submissions will appear here.</p></section>');
@@ -1198,7 +1209,7 @@ async function responsesView(id) {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(filters));
       closePopovers();
-      load({...values,search:values.search.trim()});
+      load({...values,search:values.search.trim(),source:values.source?.trim() ?? ''});
     });
     document.querySelector('#clear-response-filters').onclick = () => {
       if (pending) return;
@@ -1244,7 +1255,7 @@ async function responsesView(id) {
         const exported = await query({...active,exportAll:true});
         if (!results.isConnected) return;
         if (exported.total === 0) return showError('No matching responses are available to export.');
-        downloadCsv(form, exported.questions, exported.responses);
+        downloadCsv(form, exported.questions, exported.responses, exported.showCampaign);
       } catch (exportError) {
         if (results.isConnected) showError(exportError.message);
       } finally {
@@ -1330,14 +1341,17 @@ function mountResponseAlerts(endpoint, initial) {
   schedule();
 }
 
-function downloadCsv(form,questions,responses) {
+function downloadCsv(form,questions,responses,showCampaign) {
   const safeCell=value=>{
     const text=String(value??'');
     const plainNumber=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text);
     return (/^[=+@\t\r-]/.test(text)&&!plainNumber)?`'${text}`:text;
   };
   const quote=value=>`"${safeCell(value).replace(/"/g,'""')}"`;
-  const rows=[['Submitted',...questions.map(q=>q.title)],...responses.map(response=>[response.submittedAt,...questions.map(q=>response.answers[q.id]??'')])];
+  const fields = showCampaign ? campaignFields : [];
+  const rows = [['Submitted', ...questions.map(q => q.title), ...fields],
+    ...responses.map(response => [response.submittedAt, ...questions.map(q => response.answers[q.id] ?? ''),
+      ...fields.map(field => response.campaign[field] ?? '')])];
   const csv='\uFEFF'+rows.map(row=>row.map(quote).join(',')).join('\r\n');
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`${(form.title||'responses').replace(/[^a-z0-9-_]+/gi,'-').replace(/^-|-$/g,'')||'responses'}.csv`;link.click();URL.revokeObjectURL(url);
 }

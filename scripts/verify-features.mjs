@@ -378,6 +378,120 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
   console.log('Inline embed verified: external host, publication boundary, protected pages, 375px fit, keyboard recovery, persisted response and deletion.');
 }
 
+export async function verifyCampaignAttribution({ ownerRequest, anonymous, origin, page }) {
+  const form = await createPublished(ownerRequest, 'Fictional campaign enquiries', [
+    { id: 'notes', title: 'Project notes', type: 'short', required: true },
+  ]);
+  const path = `/api/forms/${form.id}`;
+  const editor = `${origin}/edit/${form.id}`;
+  const results = `${origin}/responses/${form.id}`;
+  const link = `${origin}/f/${form.id}`;
+  const publicPath = `${origin}/api/public/forms/${form.id}`;
+  const submitPath = publicPath + '/submit';
+  const query = async (data = {}) => (await ownerRequest('post', path + '/responses/query', { data })).json();
+  const submit = async data => {
+    const response = await anonymous.request.post(submitPath, { data });
+    assert.equal(response.status(), 200);
+    assert.deepEqual(await response.json(), { ok: true });
+  };
+  const respondent = await anonymous.newPage();
+  const complete = async (view, notes) => {
+    await view.getByLabel('Project notes').fill(notes);
+    await view.getByRole('button', { name: 'Submit' }).click();
+    await expect(view.getByRole('heading', { name: 'Thank you' })).toBeVisible();
+  };
+  try {
+    await page.goto(editor);
+    const capture = page.getByRole('checkbox', { name: 'Capture campaign attribution' });
+    await expect(capture).not.toBeChecked();
+    await capture.check();
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+    const live = async () => (await anonymous.request.get(publicPath)).json();
+    assert.equal((await live()).capture_campaign, false);
+    await submit({ answers: { notes: 'Before opt-in' }, campaign: { utm_source: 'Ignored' } });
+    assert.equal((await query()).showCampaign, false);
+    assert.deepEqual((await query()).responses[0].campaign, {});
+
+    await page.reload();
+    await expect(capture).toBeChecked();
+    await page.getByRole('button', { name: 'Publish changes' }).click();
+    await expect.poll(async () => (await live()).capture_campaign).toBe(true);
+    await respondent.goto(link + '?utm_source=Newsletter&utm_campaign=Spring&customer_id=ignored');
+    const [request] = await Promise.all([
+      respondent.waitForRequest(submitPath), complete(respondent, 'From the newsletter'),
+    ]);
+    const originalPayload = request.postDataJSON();
+    assert.deepEqual(originalPayload.campaign, { utm_source: 'Newsletter', utm_campaign: 'Spring' });
+    assert.ok(originalPayload.submissionId);
+    const beforeReplay = await query();
+    const [original] = (await query({ source: 'Newsletter' })).responses;
+    await submit({ ...originalPayload, campaign: { utm_source: 'Retagged' } });
+    assert.deepEqual(await query(), beforeReplay);
+
+    const tags = new URLSearchParams({
+      utm_source: 'Social', utm_campaign: '<b>Launch</b>',
+      utm_content: 'x'.repeat(205), utm_medium: '=1+1',
+    });
+    await respondent.goto(link + '?' + tags);
+    await complete(respondent, 'From social');
+    const embed = `${origin}/embed/${form.id}?utm_source=Partner&utm_campaign=Referral`;
+    await respondent.goto('about:blank');
+    await respondent.setContent(`<iframe title="Fictional enquiry form" src="${embed.replaceAll('&', '&amp;')}"></iframe>`);
+    await complete(respondent.frameLocator('iframe'), 'From the embed');
+    await respondent.goto(link);
+    await complete(respondent, 'From a plain link');
+
+    await page.goto(results);
+    await page.reload();
+    const rows = page.locator('.responses-table tbody tr');
+    await expect(rows).toHaveCount(5);
+    const campaignCell = (notes, field) => rows.filter({ hasText: notes }).locator(`[data-label="${field}"]`);
+    await expect(campaignCell('From the newsletter', 'utm_source')).toHaveText('Newsletter');
+    await expect(campaignCell('From the embed', 'utm_campaign')).toHaveText('Referral');
+    await expect(campaignCell('From social', 'utm_campaign')).toHaveText('<b>Launch</b>');
+    await expect(campaignCell('From social', 'utm_campaign').locator('b')).toHaveCount(0);
+    await expect(campaignCell('From social', 'utm_content')).toHaveText('x'.repeat(200));
+    await expect(campaignCell('From a plain link', 'utm_source')).toHaveText('');
+    await expect(campaignCell('Before opt-in', 'utm_source')).toHaveText('');
+
+    const downloadCsv = async () => {
+      const [download] = await Promise.all([
+        page.waitForEvent('download'), page.getByRole('button', { name: 'Export CSV' }).click(),
+      ]);
+      return readFile(await download.path(), 'utf8');
+    };
+    const allCsv = await downloadCsv();
+    assert.match(allCsv, /"Project notes","utm_source","utm_medium","utm_campaign","utm_term","utm_content"/);
+    assert.ok(allCsv.includes('"From a plain link","","","","",""'));
+    assert.ok(allCsv.includes('"From the embed","Partner","","Referral","",""'));
+    assert.ok(allCsv.includes('"From social","Social","\'=1+1","<b>Launch</b>"'));
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await page.getByLabel('Campaign source (exact match)').fill('Newsletter');
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(rows).toHaveCount(1);
+    const filteredCsv = await downloadCsv();
+    assert.ok(filteredCsv.includes('"From the newsletter","Newsletter","","Spring","",""'));
+    assert.equal(filteredCsv.split('\r\n').length, 2);
+
+    const current = await (await ownerRequest('get', path)).json();
+    const disabled = await (await ownerRequest('put', path, { data: { ...current, capture_campaign: false } })).json();
+    assert.ok((await ownerRequest('post', path + '/publish', { data: { version: disabled.draft_version } })).ok());
+    await submit({ answers: { notes: 'After opt-out' }, campaign: { utm_source: 'Ignored' } });
+    assert.equal((await live()).capture_campaign, false);
+    assert.equal(Object.hasOwn(await live(), 'campaign'), false);
+    assert.deepEqual((await query({ search: 'After opt-out' })).responses[0].campaign, {});
+    assert.deepEqual((await query({ source: 'Newsletter' })).responses, [original]);
+    for (const [method, suffix] of [['get', ''], ['post', '/query']]) {
+      assert.equal((await anonymous.request[method](`${origin}${path}/responses${suffix}`)).status(), 401);
+    }
+  } finally {
+    await respondent.close();
+    await ownerRequest('delete', path);
+  }
+  console.log('Campaign attribution verified: publication opt-in, tagged links and iframe, blank rows, Results, filters, CSV, replay and owner access.');
+}
+
 const alertRecipient = 'owner@copper-finch.example.invalid';
 const controlledAlertConfig = {
   AWS_REGION: 'us-east-1',

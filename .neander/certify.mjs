@@ -98,24 +98,26 @@ try {
       { questionId: 'topic', choice: 'Workshop', queue: 'Workshop bookings' },
     ],
   };
-  const saveDraft = async follow_up_routing => (await app(path, 200, 'PUT', {
+  const saveDraft = async (follow_up_routing, capture_campaign) => (await app(path, 200, 'PUT', {
     title, design: form.design,
-    questions, follow_up_routing,
+    questions, follow_up_routing, capture_campaign,
   })).json();
-  const draft = await saveDraft(routing);
+  const draft = await saveDraft(routing, true);
   await app(`${path}/publish`, 200, 'POST', { version: draft.draft_version });
   await app(`${path}/alerts`, 200, 'PUT', { enabled: true });
 
   const changed = await saveDraft({
     ...routing,
     rules: [{ ...routing.rules[0], queue: 'Web consultations' }, routing.rules[1]],
-  });
+  }, false);
   const publicPath = `/api/public/forms/${formId}`;
   const readPublic = async () => (await app(publicPath, 200, 'GET', undefined, true)).json();
   const published = await readPublic();
   assert.equal(published.title, title);
   assert.equal(published.version, draft.draft_version, 'Saving draft routing keeps the previous publication live');
   assert.equal(Object.hasOwn(published, 'follow_up_routing'), false, 'Public forms omit queue names and routing rules');
+  assert.equal(published.capture_campaign, true, 'The published campaign opt-in remains live until republishing');
+  assert.equal(Object.hasOwn(published, 'campaign'), false, 'Public forms omit saved attribution');
   const makeSubmission = (topic, version = published.version) => ({
     version, submissionId: randomUUID(),
     answers: { topic, name: `Fictional project ${randomUUID()}` },
@@ -127,8 +129,10 @@ try {
     ['Workshop bookings', makeSubmission('Workshop')],
     ['General enquiries', makeSubmission('Other')],
   ];
+  enquiries[0][1].campaign = { utm_source: 'Newsletter', utm_campaign: 'Spring', extra: 'Ignored' };
+  enquiries[1][1].campaign = { utm_source: 'Partner', utm_campaign: '<b>Referral</b>', utm_content: 'x'.repeat(205) };
   for (const [, submission] of enquiries) await submit(submission);
-  await submit(enquiries[0][1]);
+  await submit({ ...enquiries[0][1], campaign: { utm_source: 'Replay' } });
   assert.equal((await query('')).total, 3, 'Replay adds no response');
   for (const [queue, submission] of enquiries) {
     const result = await query(queue);
@@ -137,6 +141,15 @@ try {
     assert.deepEqual(result.responses[0].answers, submission.answers);
   }
   const [original] = (await query('Web projects')).responses;
+  assert.deepEqual(original.campaign, { utm_source: 'Newsletter', utm_campaign: 'Spring' });
+  assert.deepEqual((await query('Workshop bookings')).responses[0].campaign, {
+    utm_source: 'Partner', utm_campaign: '<b>Referral</b>', utm_content: 'x'.repeat(200),
+  });
+  assert.deepEqual((await query('General enquiries')).responses[0].campaign, {});
+  const exported = await (await app(`${path}/responses/query`, 200, 'POST', {
+    source: 'Newsletter', exportAll: true,
+  })).json();
+  assert.deepEqual(exported.responses, [original], 'Source filtering applies to export and preserves attribution on replay');
   responseId = original.id;
   assert.equal(original.handledAt, null);
   const handle = `${path}/responses/${responseId}/handled`;
@@ -152,14 +165,16 @@ try {
   await app(`${path}/publish`, 200, 'POST', { version: changed.draft_version });
   const afterPublish = await readPublic();
   assert.equal(afterPublish.version, changed.draft_version);
+  assert.equal(afterPublish.capture_campaign, false);
   const newEnquiry = makeSubmission('Website', afterPublish.version);
-  await submit(newEnquiry);
+  await submit({ ...newEnquiry, campaign: { utm_source: 'Ignored when disabled' } });
   const historical = await query('Web projects');
   assert.equal(historical.total, 1, 'The old queue remains filterable after republishing');
   assert.deepEqual(historical.responses[0], { ...original, ...handled });
   const newQueue = await query('Web consultations');
   assert.equal(newQueue.total, 1);
   assert.deepEqual(newQueue.responses[0].answers, newEnquiry.answers);
+  assert.deepEqual(newQueue.responses[0].campaign, {});
   assert.equal((await query('')).total, 4);
 
   const inspected = new Set();
@@ -189,6 +204,7 @@ try {
   assert.equal(accepted, expectedAlerts, 'One provider-accepted response alert per saved response');
   assert.equal(delivered.size, expectedAlerts, 'Each alert reaches the same inbox with the private Results link');
   console.log('Follow-up queues verified: two choice routes, default, draft isolation, historical route, persisted handling, replay, and anonymous denial.');
+  console.log('Campaign API verified: published opt-in, bounded metadata, source-filtered export, blank and disabled rows, replay, and anonymous denial.');
 } finally {
   try {
     if (formId) await app(`/api/forms/${formId}`, 200, 'DELETE');

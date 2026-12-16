@@ -3,6 +3,7 @@ import session from 'express-session';
 import connectPgSimple from 'connect-pg-simple';
 import { rateLimit } from 'express-rate-limit';
 import { defaultFollowUpQueue, maxFollowUpRules, maxQueueNameLength, routingChoices, validEmail } from './public/validation.js';
+import { campaignValue, cleanCampaignAttribution, maxCampaignValueLength } from './public/validation.js';
 import { Pool } from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -356,10 +357,13 @@ app.get('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
   row ? res.json(parseForm(row)) : res.status(404).json({ error: 'Form not found' });
 }));
 app.put('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
-  const { title, description, questions, design, follow_up_routing } = req.body || {};
+  const { title, description, questions, design, follow_up_routing, capture_campaign } = req.body || {};
   const validation = validateQuestions(questions);
   if (!validation.valid) return res.status(400).json({ error: validation.error, ...(validation.questionIndex === undefined ? {} : { questionIndex: validation.questionIndex }) });
   if (!isValidDesign(design)) return res.status(400).json({ error: 'Invalid design configuration' });
+  if (capture_campaign !== undefined && typeof capture_campaign !== 'boolean') {
+    return res.status(400).json({ error: 'Choose whether to capture campaign attribution.' });
+  }
   const savedDesign = { ...defaultDesign, ...design };
   const result = await inTransaction(async client => {
     const { rows: [current] } = await client.query(
@@ -372,8 +376,9 @@ app.put('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
     );
     if (error) return { status: 400, error };
     const { rows: [row] } = await client.query(
-      'UPDATE forms SET title=$1,description=$2,questions=$3,design=$4,follow_up_routing=$5,updated_at=$6,draft_version=draft_version+1 WHERE id=$7 RETURNING *',
-      [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), JSON.stringify(routing), now(), req.params.id],
+      `UPDATE forms SET title=$1,description=$2,questions=$3,design=$4,follow_up_routing=$5,updated_at=$6,
+        capture_campaign=COALESCE($7,capture_campaign),draft_version=draft_version+1 WHERE id=$8 RETURNING *`,
+      [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), JSON.stringify(routing), now(), capture_campaign, req.params.id],
     );
     return { row };
   });
@@ -387,7 +392,8 @@ app.post('/api/forms/:id/publish', ownerOnly, asyncRoute(async (req, res) => {
   const row = await db.get(`
     UPDATE forms SET published_snapshot=jsonb_build_object(
       'version', draft_version, 'title', title, 'description', description,
-      'questions', questions::jsonb, 'design', design::jsonb, 'follow_up_routing', follow_up_routing
+      'questions', questions::jsonb, 'design', design::jsonb, 'follow_up_routing', follow_up_routing,
+      'capture_campaign', capture_campaign
     )
     WHERE id=? AND draft_version=? AND jsonb_array_length(questions::jsonb)>0
     RETURNING *
@@ -412,7 +418,7 @@ const responseExportMaxBytes = responseExportMaxMiB * 1024 * 1024;
 const validResponsePage = page => Number.isSafeInteger(page) && page >= 1 && page <= 1000000;
 const formatResponse = row => ({
   id: row.id, answers: JSON.parse(row.answers), submittedAt: row.submitted_at,
-  queue: row.follow_up_queue, handledAt: row.handled_at,
+  queue: row.follow_up_queue, handledAt: row.handled_at, campaign: row.campaign_attribution ?? {},
 });
 
 app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
@@ -424,7 +430,7 @@ app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
   const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
   if (!form) return res.status(404).json({ error: 'Form not found' });
   const rows = await db.all(`
-    SELECT r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at
+    SELECT r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at, r.campaign_attribution
     FROM (
       SELECT id, submitted_at FROM responses WHERE form_id=?
       ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
@@ -454,7 +460,7 @@ const isUtcDay = value => {
 };
 
 app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res) => {
-  const { search = '', from = '', to = '', queue = '', page = 1, exportAll = false } = req.body ?? {};
+  const { search = '', from = '', to = '', queue = '', source = '', page = 1, exportAll = false } = req.body ?? {};
   if (typeof search !== 'string' || search.length > 200 || search.includes(String.fromCharCode(0))) {
     return res.status(400).json({ error: 'Enter search text of up to 200 characters.' });
   }
@@ -466,9 +472,17 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
     return res.status(400).json({ error: 'Invalid response page.' });
   }
   if (queue !== '' && !validQueueName(queue)) return res.status(400).json({ error: 'Invalid follow-up queue.' });
+  if (typeof source !== 'string' || source.length > maxCampaignValueLength) {
+    return res.status(400).json({ error: `Enter a campaign source of up to ${maxCampaignValueLength} characters.` });
+  }
 
-  const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
+  const form = await db.get(`
+    SELECT published_snapshot, EXISTS (
+      SELECT 1 FROM responses WHERE form_id=forms.id AND campaign_attribution IS NOT NULL
+    ) AS has_campaign_responses FROM forms WHERE id=?
+  `, [req.params.id]);
   if (!form) return res.status(404).json({ error: 'Form not found' });
+  const showCampaign = form.published_snapshot?.capture_campaign === true || form.has_campaign_responses;
 
   // Submission timestamps are stored as UTC ISO strings, including the existing seed and historical records.
   const term = search.trim();
@@ -477,6 +491,11 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
   if (queue) {
     where.push('r.follow_up_queue=?');
     params.push(queue);
+  }
+  const campaignSource = campaignValue(source);
+  if (campaignSource) {
+    where.push("r.campaign_attribution IS NOT NULL AND r.campaign_attribution->>'utm_source'=?");
+    params.push(campaignSource);
   }
   if (from) {
     where.push('r.submitted_at>=?');
@@ -500,7 +519,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
              SELECT count(*)::int AS total, COALESCE(sum(octet_length(r.answers)), 0) AS bytes
              FROM candidates JOIN responses r USING (id)
            )
-      SELECT export_size.total, export_size.bytes, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at
+      SELECT export_size.total, export_size.bytes, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at, r.campaign_attribution
       FROM export_size
       LEFT JOIN candidates c ON export_size.total<=? AND export_size.bytes<=?
       LEFT JOIN responses r ON r.id=c.id
@@ -512,7 +531,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
         error: `CSV exports are limited to ${responseExportMaxRows} responses and ${responseExportMaxMiB} MiB of answer data. Narrow your search or date range and try again.`,
       });
     }
-    return res.json({ questions, responses: total ? rows.map(formatResponse) : [], total, pageSize: responsePageSize });
+    return res.json({ questions, showCampaign, responses: total ? rows.map(formatResponse) : [], total, pageSize: responsePageSize });
   }
 
   const [rows, savedQueues] = await Promise.all([db.all(`
@@ -520,7 +539,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
          response_page AS (
            SELECT * FROM matching ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
          )
-    SELECT response_count.total, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at
+    SELECT response_count.total, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at, r.campaign_attribution
     FROM (SELECT count(*)::int AS total FROM matching) AS response_count
     LEFT JOIN response_page p ON true
     LEFT JOIN responses r ON r.id=p.id
@@ -533,6 +552,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
   res.json({
     questions,
     queues,
+    showCampaign,
     responses: rows[0].id === null ? [] : rows.map(formatResponse),
     total: rows[0].total,
     pageSize: responsePageSize,
@@ -586,8 +606,8 @@ const publicForm = async id => {
 app.get('/api/public/forms/:id', asyncRoute(async (req, res) => {
   const form = await publicForm(req.params.id);
   if (!form) return res.status(404).json({ error: 'Form not found' });
-  const { id, version, title, description, questions, design } = form;
-  res.json({ id, version, title, description, questions, design });
+  const { id, version, title, description, questions, design, capture_campaign } = form;
+  res.json({ id, version, title, description, questions, design, capture_campaign: capture_campaign === true });
 }));
 const nextId = (question, value, allQuestions, index) => {
   let target;
@@ -629,7 +649,7 @@ const workspaceHourlyLimit = 300;
 const alertHourlyLimit = 20;
 const formChanged = { status: 409, error: 'This form changed while you were answering. Reload to use the current version.' };
 
-async function savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer }) {
+async function savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer, campaign }) {
   const answers = JSON.stringify(cleaned);
   return inTransaction(async client => {
     // Keep the publication stable and serialize replays for this form.
@@ -679,8 +699,8 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
       && cleaned[rule.questionId] === rule.choice)?.queue ?? routing.defaultQueue;
     const { rows: [saved] } = await client.query(`
       WITH saved AS (
-        INSERT INTO responses (id,form_id,answers,submitted_at,follow_up_queue)
-        VALUES ($1,$2,$3,$4,$6)
+        INSERT INTO responses (id,form_id,answers,submitted_at,follow_up_queue,campaign_attribution)
+        VALUES ($1,$2,$3,$4,$6,$7)
         ON CONFLICT (id) DO NOTHING
         RETURNING id, form_id
       ), queued AS (
@@ -696,7 +716,8 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
       )
       SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
     `, [responseId, form.id, answers, now(),
-      alerts.binding && (used.get('alerts') ?? 0) < alertHourlyLimit ? JSON.stringify(alerts.binding) : null, queue]);
+      alerts.binding && (used.get('alerts') ?? 0) < alertHourlyLimit ? JSON.stringify(alerts.binding) : null,
+      queue, campaign]);
     if (!saved.id) return (await findReplay()) ?? formChanged;
 
     const charged = saved.queued ? scopes : ['workspace', formScope];
@@ -745,7 +766,10 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   const responseId = token
     ? crypto.createHash('sha256').update(JSON.stringify([form.id, token.toLowerCase()])).digest('hex')
     : crypto.randomUUID();
-  const { status, error, questionId, retryAfter, queued } = await savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer });
+  const campaign = form.capture_campaign === true ? cleanCampaignAttribution(req.body?.campaign) : {};
+  const { status, error, questionId, retryAfter, queued } = await savePublicResponse({
+    form, token, responseId, cleaned, oversizedAnswer, campaign: Object.keys(campaign).length ? campaign : null,
+  });
   if (error) {
     if (retryAfter !== undefined) res.set('Retry-After', String(retryAfter));
     return res.status(status).json({ error, questionId });
