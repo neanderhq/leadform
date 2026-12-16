@@ -13,6 +13,7 @@ export async function initializeSchema(pool) {
       await client.query(await readFile(new URL(`./schema/${name}`, import.meta.url), 'utf8'));
     }
     await migrateResponseAnswers(client);
+    await client.query(await readFile(new URL('./schema/010-response-estimates.sql', import.meta.url), 'utf8'));
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

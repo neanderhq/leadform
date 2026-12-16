@@ -35,6 +35,82 @@ async function mailbox(path) {
   return response.json();
 }
 
+async function verifyResponseEstimates() {
+  const title = 'Fictional estimate';
+  const form = await (await app('/api/forms', 201, 'POST', { title })).json();
+  const path = `/api/forms/${form.id}`;
+  const publicPath = `/api/public/forms/${form.id}`;
+  const questions = [
+    { id: 'plan', title: 'Plan', type: 'multiple', required: true,
+      options: ['Standard', 'Premium'], rules: { Standard: 'quantity' }, defaultNext: '' },
+    { id: 'delivery', title: 'Include delivery?', type: 'yesno', required: true, defaultNext: '' },
+    { id: 'quantity', title: 'Quantity', type: 'number', required: true },
+  ];
+  const rule = {
+    quantityId: 'quantity', choiceId: 'plan', unit: 'credits', assumptions: 'Fictional rates per unit',
+    rates: [{ choice: 'Standard', low: 2, high: 3 }, { choice: 'Premium', low: 4, high: 5 }],
+  };
+  const save = async (estimate_rule, expected = 200, draftQuestions = questions) =>
+    (await app(path, expected, 'PUT', { title, design: form.design, questions: draftQuestions, estimate_rule })).json();
+  const publish = async draft => {
+    await app(`${path}/publish`, 200, 'POST', { version: draft.draft_version });
+    return draft.draft_version;
+  };
+  const submit = async (body, expected = 200) => (await app(`${publicPath}/submit`, expected, 'POST', body, true)).json();
+  const submission = (version, plan, quantity = '100') => ({
+    version, submissionId: randomUUID(), answers: { plan, quantity, delivery: 'Yes' },
+  });
+  try {
+    const legacyVersion = await publish(await save(null));
+    assert.deepEqual(await submit(submission(legacyVersion, 'Standard')), { ok: true });
+    await save({ ...rule, rates: [{ ...rule.rates[0], low: 4 }, rule.rates[1]] }, 400);
+    const draft = await save(rule);
+    assert.deepEqual(await submit(submission(legacyVersion, 'Standard')), { ok: true }, 'A saved rule stays private until published');
+    const version = await publish(draft);
+    await submit(submission(legacyVersion, 'Standard'), 409);
+    for (const quantity of ['-1', '1.005', '100001']) await submit(submission(version, 'Standard', quantity), 400);
+
+    const standard = submission(version, 'Standard');
+    const premium = submission(version, 'Premium');
+    const expected = (low, high) => ({ low, high, unit: rule.unit, assumptions: rule.assumptions });
+    const first = await submit(standard);
+    assert.deepEqual(first, { ok: true, estimate: expected(200, 300) });
+    assert.deepEqual(await submit(premium), { ok: true, estimate: expected(400, 500) });
+    assert.deepEqual(await submit(standard), first);
+    await submit({ ...standard, answers: premium.answers }, 409);
+
+    const newVersion = await publish(await save({ ...rule, rates: [
+      { choice: 'Standard', low: 7, high: 8 }, rule.rates[1],
+    ] }));
+    await submit(standard, 409);
+    assert.deepEqual(await submit({ ...standard, version: newVersion }), first, 'Replay returns the original estimate after the rates change');
+    const { responses, total } = await (await app(`${path}/responses/query`, 200, 'POST', {})).json();
+    assert.equal(total, 4, 'Only the two legacy and two qualifying submissions are stored');
+    const saved = responses.filter(response => response.estimate);
+    assert.equal(saved.length, 2);
+    assert.deepEqual(saved.find(response => response.answers.plan === 'Standard').answers, { plan: 'Standard', quantity: '100' });
+    assert.deepEqual(saved.find(response => response.answers.plan === 'Standard').estimate, expected(200, 300));
+    assert.deepEqual(saved.find(response => response.answers.plan === 'Premium').estimate, expected(400, 500));
+    console.log('Response estimates verified: 100 units returned 200–300 and 400–500 credits. Both owner results match, with draft, final path, validation, and replay checks.');
+
+    const [plan, ...remainingQuestions] = questions;
+    const fixedDraft = await save({ ...rule, choiceId: '', rates: [{ choice: '', low: 6, high: 7 }] }, 200, [
+      { ...plan, rules: { ...plan.rules, Premium: 'end' } }, ...remainingQuestions,
+    ]);
+    const fixedVersion = await publish(fixedDraft);
+    assert.deepEqual(await submit(submission(fixedVersion, 'Standard')), { ok: true, estimate: expected(600, 700) });
+    assert.deepEqual(await submit(submission(fixedVersion, 'Premium')), { ok: true }, 'Ignore a supplied quantity outside the final path');
+    const fixedResults = await (await app(`${path}/responses/query`, 200, 'POST', {})).json();
+    assert.equal(fixedResults.total, 6);
+    assert.deepEqual(fixedResults.responses.find(response => response.estimate?.low === 600)?.estimate, expected(600, 700));
+    const skippedQuantity = fixedResults.responses.find(response => response.answers.plan === 'Premium' && !response.estimate);
+    assert.deepEqual(skippedQuantity?.answers, { plan: 'Premium' });
+    console.log('Fixed-rate estimate verified: 100 units returned and saved 600–700 credits, and the path that skipped quantity saved no estimate.');
+  } finally {
+    await app(path, 200, 'DELETE');
+  }
+}
+
 const ready = await app('/ready');
 assert.equal(await ready.text(), '');
 assert.equal(ready.headers.has('set-cookie'), false);
@@ -203,6 +279,7 @@ try {
   assert.equal(delivered.size, expectedAlerts, 'Each alert reaches the same inbox with the private Results link');
   console.log('Follow-up queues verified: two choice routes, default, draft isolation, historical route, persisted handling, replay, and anonymous denial.');
   console.log('Campaign attribution API verified: allowlist, value bounds, source-filtered export data, replay and published opt-out.');
+  await verifyResponseEstimates();
 } finally {
   try {
     if (formId) await app(`/api/forms/${formId}`, 200, 'DELETE');
