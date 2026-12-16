@@ -391,3 +391,44 @@ select:disabled{opacity:.5;cursor:not-allowed}
 .public-content .answer-input,.public-content input[type="text"],.public-content input[type="email"],.public-content input[type="number"]{max-width:none}
 @media(max-width:600px){.public-inner{padding:20px 20px 32px}}
 .embedded-form .public-inner{padding:24px 20px 32px}
+
+/* Account form resilience for long addresses and narrow screens. */
+.login-card :where(form, fieldset, [role="alert"], [role="status"], p, h1, label) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.login-card :is(a, button):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+@media (max-width: 640px) {
+  .login-card :is(input:not([type="checkbox"], [type="radio"], [type="hidden"]), textarea, select) {
+    min-height: 44px;
+    font-size: 16px;
+    max-width: 100%;
+  }
+  .login-card :is(button, a):not([aria-label]) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-height: 44px;
+  }
+  .login-card a:not([aria-label]):not([data-slot="button"]) {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+  }
+}
+@media (max-width: 640px) {
+  .topbar .avatar-button, .topbar a.button, .popover-wrap .button.icon-button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+@media (max-width: 640px) {
+  .toolbar-controls:has(#response-queue) {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+  }
+  #response-queue { width: 100%; }
+  .toolbar-controls .toolbar-search { grid-row: 2; grid-column: 1 / -1; width: 100%; min-width: 0; }
+}
