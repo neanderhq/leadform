@@ -1,4 +1,4 @@
-import { maxFollowUpRules, maxQueueNameLength, routingChoices, validEmail } from './validation.js';
+import { campaignFields, maxCampaignValueLength, maxFollowUpRules, maxQueueNameLength, readCampaign, routingChoices, validEmail } from './validation.js';
 const app = document.querySelector('#app');
 const questionTypes = [['short','Short text'],['email','Email'],['number','Number'],['multiple','Multiple choice'],['yesno','Yes / No'],['rating','Rating (1–5)']];
 const defaults = { primary: '#171717', background: '#ffffff', text: '#171717', logo:'' };
@@ -288,7 +288,8 @@ function editorSnapshot() {
     return question;
   });
   const design={primary:document.querySelector('#primary-color')?.value||currentForm.design?.primary||defaults.primary,background:document.querySelector('#background-color')?.value||currentForm.design?.background||defaults.background,text:document.querySelector('#text-color')?.value||currentForm.design?.text||defaults.text,logo:document.querySelector('#logo-url')?.value??currentForm.design?.logo??''};
-  return {...currentForm,title,description,questions,design};
+  const capture_campaign = document.querySelector('#capture-campaign').checked;
+  return {...currentForm,title,description,questions,design,capture_campaign};
 }
 // Leave preview for the page it was opened from: the editor tab that opened it when that tab is still
 // open, otherwise the page recorded when Preview was clicked, otherwise the form's editor.
@@ -530,6 +531,16 @@ function renderEditor() {
     updatePublication();
     document.querySelectorAll('[data-question-error]').forEach(error => error.textContent = '');
   };
+  document.querySelector('#questions').closest('.panel').insertAdjacentHTML('afterend', DOMPurify.sanitize(`
+    <section class="panel follow-up-panel" aria-labelledby="campaign-heading">
+      <h2 id="campaign-heading" class="section-label">Campaign attribution</h2>
+      <label class="alert-toggle"><input type="checkbox" id="capture-campaign"> Capture campaign parameters</label>
+      <p class="hint">Publish to apply. Add ${campaignFields.join(', ')} to your public link or iframe URL.</p>
+    </section>
+  `));
+  const captureCampaign = document.querySelector('#capture-campaign');
+  captureCampaign.checked = form.capture_campaign;
+  captureCampaign.addEventListener('change', markUnsaved);
   const updateRoutingChoices = mountFollowUpRouting(markUnsaved);
   document.querySelector('#questions').addEventListener('input', event => {
     if (event.target.matches('[data-qtitle], [data-option]')) updateRoutingChoices();
@@ -695,6 +706,7 @@ function showEmbedSnippet(id, trigger) {
   dialog.innerHTML = DOMPurify.sanitize(`
     <h2 id="embed-heading">Embed on your website</h2>
     <p class="muted">Paste this code into an HTML block on your website. The embed uses the published form.</p>
+    <p class="hint">If campaign capture is enabled, add your campaign parameters to the iframe’s src URL.</p>
     <div class="field">
       <label for="embed-code">Embed code</label>
       <textarea id="embed-code" rows="6" readonly></textarea>
@@ -774,6 +786,11 @@ function mountRespondent(form,preview,embedded) {
   let errorMessage = '';
   let submitting = false;
   const submissionId = globalThis.crypto?.randomUUID?.();
+  let campaign;
+  if (!preview && form.capture_campaign) {
+    const params = new URLSearchParams(location.search);
+    campaign = readCampaign(Object.fromEntries(campaignFields.map(field => [field, params.get(field)])));
+  }
   const design={...defaults,...(form.design||{})};
   const color = (value, fallback) => /^#[\da-f]{6}$/i.test(String(value)) ? value : fallback;
   const css=`--primary:${color(design.primary, defaults.primary)};--bg:${color(design.background, defaults.background)};--text:${color(design.text, defaults.text)}`;
@@ -968,7 +985,7 @@ function mountRespondent(form,preview,embedded) {
     render();
     const submittingView = app.firstElementChild;
     try {
-      await api(`/api/public/forms/${encodeURIComponent(form.id)}/submit`, {method: 'POST', body: json({answers, version: form.version, submissionId})});
+      await api(`/api/public/forms/${encodeURIComponent(form.id)}/submit`, {method: 'POST', body: json({answers, version: form.version, submissionId, campaign})});
       done = true;
       stepDirection = 'forward';
     } catch (error) {
@@ -981,14 +998,16 @@ function mountRespondent(form,preview,embedded) {
   render(undefined, !embedded);
 }
 
-function responseTable(questions, responses) {
-  const heading = questions.map(q => `<th>${esc(q.title)}</th>`).join('');
+function responseTable(questions, responses, showCampaign) {
+  const fields = showCampaign ? campaignFields : [];
+  const heading = [...questions.map(q => q.title), ...fields].map(title => `<th>${esc(title)}</th>`).join('');
   const rows = responses.map(response => {
     const cells = questions.map(q => `<td data-label="${esc(q.title)}">${esc(response.answers[q.id] ?? '')}</td>`).join('');
+    const tags = fields.map(field => `<td data-label="${field}" data-campaign="${field}">${esc(response.campaign[field] ?? '')}</td>`).join('');
     const handling = response.handledAt
       ? 'Handled'
       : `<button class="button small" type="button" data-mark-handled="${esc(response.id)}">Mark handled</button>`;
-    return `<tr><td data-label="Submitted">${esc(formatDateTime(response.submittedAt))} UTC</td>${cells}
+    return `<tr><td data-label="Submitted">${esc(formatDateTime(response.submittedAt))} UTC</td>${cells}${tags}
       <td data-label="Follow-up queue">${esc(response.queue)}</td><td data-label="Status">${handling}</td></tr>`;
   }).join('');
   return `<div class="responses-table-wrap"><table class="responses-table">
@@ -1029,7 +1048,7 @@ async function responsesView(id) {
   const responsesEndpoint = `/api/forms/${encodeURIComponent(id)}/responses`;
   const endpoint = responsesEndpoint + '/query';
   const query = values => api(endpoint, {method:'POST',body:json(values)});
-  const emptyFilters = {search:'',from:'',to:'',queue:''};
+  const emptyFilters = {search:'',from:'',to:'',queue:'',source:''};
   try {
     const alertsEndpoint = `/api/forms/${encodeURIComponent(id)}/alerts`;
     const [form, initial, alertStatus] = await Promise.all([
@@ -1073,7 +1092,9 @@ async function responsesView(id) {
           <div class="input-icon toolbar-search">${icon('search')}<input id="response-search" class="control" name="search" type="search" maxlength="200" placeholder="Search responses"></div>
           <div class="popover-wrap">
             <button class="button" type="button" aria-haspopup="dialog" aria-expanded="false" data-popover-toggle>${icon('filter')}Filter<span class="filter-count" data-filter-count aria-hidden="true" hidden></span></button>
-            <div class="popover filter-popover" role="dialog" aria-label="Filter by date" data-popover-panel hidden>
+            <div class="popover filter-popover" role="dialog" aria-label="${initial.showCampaign ? 'Filter by date or source' : 'Filter by date'}" data-popover-panel hidden>
+              ${initial.showCampaign ? `<div class="field"><label for="response-source">Campaign source</label>
+                <input id="response-source" class="control" name="source" type="text" maxlength="${maxCampaignValueLength}"></div>` : ''}
               <div class="calendar-pair">
                 <div class="calendar-field"><label for="response-from">From date (UTC)</label><input id="response-from" class="control" name="from" type="date"><div class="calendar" data-calendar="response-from"></div></div>
                 <div class="calendar-field"><label for="response-to">To date (UTC)</label><input id="response-to" class="control" name="to" type="date"><div class="calendar" data-calendar="response-to"></div></div>
@@ -1118,7 +1139,7 @@ async function responsesView(id) {
       if (message) error.focus();
     };
     const render = () => {
-      const filtered = Boolean(active.search || active.from || active.to || active.queue);
+      const filtered = Boolean(active.search || active.from || active.to || active.queue || active.source);
       const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
       count.textContent = `${data.total} ${filtered ? 'matching' : 'completed'} ${data.total === 1 ? 'response' : 'responses'}`;
       const criteria = [];
@@ -1126,15 +1147,16 @@ async function responsesView(id) {
       if (active.from) criteria.push(`from ${active.from}`);
       if (active.to) criteria.push(`through ${active.to}`);
       if (active.queue) criteria.push(`Queue “${active.queue}”`);
+      if (active.source) criteria.push(`Source “${active.source}”`);
       queueFilter.replaceChildren(new Option('All queues', ''), ...data.queues.map(queue => new Option(queue, queue)));
       queueFilter.value = active.queue;
       applied.textContent = criteria.join(' · ');
       applied.hidden = !filtered;
       document.querySelector('#response-count-pill').textContent = String(data.total);
-      const dateFilters = [active.from, active.to].filter(Boolean).length;
+      const popoverFilters = [active.from, active.to, active.source].filter(Boolean).length;
       const badge = document.querySelector('[data-filter-count]');
-      badge.textContent = String(dateFilters);
-      badge.hidden = dateFilters === 0;
+      badge.textContent = String(popoverFilters);
+      badge.hidden = popoverFilters === 0;
 
       exportButton.disabled = pending || data.total === 0;
       previous.disabled = pending || page === 1;
@@ -1142,7 +1164,7 @@ async function responsesView(id) {
       pager.hidden = pages === 1;
       pageNumber.textContent = `Page ${page} of ${pages}`;
       results.innerHTML = DOMPurify.sanitize(data.responses.length
-        ? responseTable(data.questions, data.responses)
+        ? responseTable(data.questions, data.responses, data.showCampaign)
         : filtered
           ? '<section class="empty"><h2>No matching responses</h2><p>Change your search or clear the filters to see other responses.</p></section>'
           : '<section class="empty"><h2>No responses yet</h2><p>Completed submissions will appear here.</p></section>');
@@ -1198,7 +1220,7 @@ async function responsesView(id) {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(filters));
       closePopovers();
-      load({...values,search:values.search.trim()});
+      load({...values,search:values.search.trim(),source:values.source?.trim() ?? ''});
     });
     document.querySelector('#clear-response-filters').onclick = () => {
       if (pending) return;
@@ -1244,7 +1266,7 @@ async function responsesView(id) {
         const exported = await query({...active,exportAll:true});
         if (!results.isConnected) return;
         if (exported.total === 0) return showError('No matching responses are available to export.');
-        downloadCsv(form, exported.questions, exported.responses);
+        downloadCsv(form, exported.questions, exported.responses, exported.showCampaign);
       } catch (exportError) {
         if (results.isConnected) showError(exportError.message);
       } finally {
@@ -1330,14 +1352,17 @@ function mountResponseAlerts(endpoint, initial) {
   schedule();
 }
 
-function downloadCsv(form,questions,responses) {
+function downloadCsv(form,questions,responses,showCampaign) {
   const safeCell=value=>{
     const text=String(value??'');
     const plainNumber=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text);
     return (/^[=+@\t\r-]/.test(text)&&!plainNumber)?`'${text}`:text;
   };
   const quote=value=>`"${safeCell(value).replace(/"/g,'""')}"`;
-  const rows=[['Submitted',...questions.map(q=>q.title)],...responses.map(response=>[response.submittedAt,...questions.map(q=>response.answers[q.id]??'')])];
+  const fields = showCampaign ? campaignFields : [];
+  const rows = [['Submitted', ...questions.map(q => q.title), ...fields], ...responses.map(response => [
+    response.submittedAt, ...questions.map(q => response.answers[q.id] ?? ''), ...fields.map(field => response.campaign[field] ?? ''),
+  ])];
   const csv='\uFEFF'+rows.map(row=>row.map(quote).join(',')).join('\r\n');
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`${(form.title||'responses').replace(/[^a-z0-9-_]+/gi,'-').replace(/^-|-$/g,'')||'responses'}.csv`;link.click();URL.revokeObjectURL(url);
 }

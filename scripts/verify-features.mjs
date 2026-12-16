@@ -281,6 +281,24 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
   console.log('Response filters verified: literal search, UTC boundaries, legacy pagination, CSV ordering and size limits, reload/reset, keyboard and owner/form boundaries.');
 }
 
+async function startEmbedHost(render) {
+  const host = createServer((_request, reply) => {
+    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
+    reply.end(render());
+  });
+  await new Promise((resolve, reject) => {
+    host.once('error', reject);
+    host.listen(0, '127.0.0.1', () => {
+      host.off('error', reject);
+      resolve();
+    });
+  });
+  return {
+    url: `http://127.0.0.1:${host.address().port}`,
+    close: () => new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve())),
+  };
+}
+
 export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page }) {
   const questions = [{ id: 'email', title: 'Contact email', type: 'email', required: true }];
   const response = await ownerRequest('post', '/api/forms', { data: { title: 'Copper Finch studio' } });
@@ -290,14 +308,10 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
   const embed = `${origin}/embed/${form.id}`;
   const nested = await anonymous.newPage();
   let snippet = `<iframe title="Leadform response form" src="${embed}"></iframe>`;
-  const host = createServer((_request, reply) => {
-    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
-    reply.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const host = await startEmbedHost(() =>
+    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Fictional studio</title><style>body{margin:12px;font:16px system-ui}button{margin-bottom:12px}</style>
       <main><h1>Copper Finch studio</h1><button autofocus>Before form</button>${snippet}<button>After form</button></main></html>`);
-  });
-  await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
-  const hostOrigin = `http://127.0.0.1:${host.address().port}`;
   try {
     const saveDraft = async (earlier, title) => {
       const saved = await ownerRequest('put', `/api/forms/${form.id}`, { data: { ...earlier, title, questions } });
@@ -312,7 +326,7 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     const draft = await saveDraft(form, form.title);
     await page.goto(editor);
     await expect(page.getByRole('button', { name: 'Embed on website' })).toBeDisabled();
-    await nested.goto(hostOrigin);
+    await nested.goto(host.url);
     const frame = nested.frameLocator('iframe');
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
     await capture(nested, 'embed-phone-unavailable');
@@ -372,10 +386,147 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     await expect(frame.getByRole('heading', { name: 'Form not found' })).toBeVisible();
   } finally {
     await nested.close();
-    await new Promise((resolve, reject) => host.close(error => error ? reject(error) : resolve()));
+    await host.close();
     await ownerRequest('delete', `/api/forms/${form.id}`);
   }
   console.log('Inline embed verified: external host, publication boundary, protected pages, 375px fit, keyboard recovery, persisted response and deletion.');
+}
+
+export async function verifyCampaignAttribution({ ownerRequest, anonymous, origin, page, respondent }) {
+  const form = await createPublished(ownerRequest, 'Fictional campaign enquiries', [
+    { id: 'notes', title: 'Project notes', type: 'short', required: true },
+  ]);
+  const ownerPath = `/api/forms/${form.id}`;
+  const publicPath = `${origin}/api/public/forms/${form.id}`;
+  const link = `${origin}/f/${form.id}`;
+  const publicForm = async () => (await anonymous.request.get(publicPath)).json();
+  const submit = async data => {
+    const reply = await anonymous.request.post(`${publicPath}/submit`, { data });
+    assert.equal(reply.status(), 200);
+    assert.deepEqual(await reply.json(), { ok: true });
+  };
+  const query = async data => {
+    const reply = await ownerRequest('post', `${ownerPath}/responses/query`, { data });
+    assert.equal(reply.status(), 200);
+    return reply.json();
+  };
+  const complete = async (view, notes) => {
+    await view.getByLabel('Project notes').fill(notes);
+    await view.getByRole('button', { name: 'Submit', exact: true }).click();
+    await expect(view.getByRole('heading', { name: 'Thank you' })).toBeVisible();
+  };
+
+  await page.goto(`${origin}/edit/${form.id}`);
+  const capture = page.getByRole('checkbox', { name: 'Capture campaign parameters' });
+  const save = page.getByRole('button', { name: 'Save draft' });
+  const publish = page.getByRole('button', { name: 'Publish changes' });
+  const state = page.locator('#save-state');
+  await expect(capture).not.toBeChecked();
+  await capture.check();
+  await save.click();
+  await expect(state).toHaveText('Saved');
+  assert.equal((await publicForm()).capture_campaign, false, 'Saving the draft leaves capture disabled');
+  await publish.click();
+  await expect(state).toHaveText('Published');
+  assert.equal((await publicForm()).capture_campaign, true);
+
+  await respondent.goto(`${link}?utm_source=Newsletter&utm_campaign=Spring&unlisted=discard`);
+  const firstRequest = respondent.waitForRequest(request => request.url() === `${publicPath}/submit` && request.method() === 'POST');
+  const [, first] = await Promise.all([complete(respondent, 'Newsletter enquiry'), firstRequest]);
+  const payload = first.postDataJSON();
+  assert.ok(payload.submissionId);
+  assert.deepEqual(payload.campaign, { utm_source: 'Newsletter', utm_campaign: 'Spring' });
+  const original = (await query({ source: 'Newsletter' })).responses;
+  assert.equal(original.length, 1);
+  await submit({ ...payload, campaign: { utm_source: 'Changed on retry' } });
+  assert.deepEqual((await query({})).responses, original);
+
+  const socialTags = new URLSearchParams({ utm_source: 'Social', utm_campaign: '<b>Launch</b>', utm_medium: '=1+1', utm_content: 'x'.repeat(201) });
+  await respondent.goto(`${link}?${socialTags}`);
+  await complete(respondent, 'Social enquiry');
+
+  const embedUrl = `${origin}/embed/${form.id}?utm_source=Partner&utm_campaign=Referral`;
+  const host = await startEmbedHost(() =>
+    `<!doctype html><iframe title="Fictional enquiries" src="${embedUrl.replaceAll('&', '&amp;')}"></iframe>`);
+  try {
+    const embedNavigation = respondent.waitForResponse(
+      reply => reply.url() === embedUrl && reply.request().isNavigationRequest(), { timeout: 10000 },
+    );
+    const [hostResponse, embedResponse] = await Promise.all([
+      respondent.goto(`${host.url}/?utm_source=Host`), embedNavigation,
+    ]);
+    assert.equal(hostResponse.status(), 200, 'The fixture host serves the outer page');
+    assert.equal(embedResponse.status(), 200, 'The iframe navigates to the tagged embed URL');
+    const frame = respondent.frameLocator('iframe');
+    await expect(frame.getByRole('heading', { name: form.title })).toBeVisible();
+    const submitted = respondent.waitForRequest(request => request.url() === `${publicPath}/submit` && request.method() === 'POST', { timeout: 10000 });
+    const [, request] = await Promise.all([complete(frame, 'Partner enquiry'), submitted]);
+    assert.deepEqual(request.postDataJSON().campaign, { utm_source: 'Partner', utm_campaign: 'Referral' });
+  } finally {
+    await host.close();
+  }
+  await respondent.goto(link);
+  await complete(respondent, 'Plain enquiry');
+
+  await page.goto(`${origin}/responses/${form.id}`);
+  await page.reload();
+  const rows = page.locator('.responses-table tbody tr');
+  const row = notes => rows.filter({ hasText: notes });
+  const cell = (notes, field) => row(notes).locator(`[data-campaign="${field}"]`);
+  await expect(rows).toHaveCount(4);
+  for (const [notes, source, campaign] of [
+    ['Newsletter enquiry', 'Newsletter', 'Spring'], ['Social enquiry', 'Social', '<b>Launch</b>'],
+    ['Partner enquiry', 'Partner', 'Referral'], ['Plain enquiry', '', ''],
+  ]) {
+    await expect(cell(notes, 'utm_source')).toHaveText(source);
+    await expect(cell(notes, 'utm_campaign')).toHaveText(campaign);
+  }
+  await expect(cell('Social enquiry', 'utm_campaign').locator('b')).toHaveCount(0);
+  await expect(cell('Social enquiry', 'utm_content')).toBeEmpty();
+
+  const downloadCsv = async () => {
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), page.getByRole('button', { name: 'Export CSV' }).click(),
+    ]);
+    return readFile(await download.path(), 'utf8');
+  };
+  const csv = await downloadCsv();
+  assert.ok(csv.includes('"utm_source","utm_medium","utm_campaign","utm_term","utm_content"'));
+  for (const fields of [
+    '"Newsletter enquiry","Newsletter","","Spring","",""',
+    '"Social enquiry","Social","\'=1+1","<b>Launch</b>","",""',
+    '"Partner enquiry","Partner","","Referral","",""',
+    '"Plain enquiry","","","","",""',
+  ]) assert.ok(csv.includes(fields));
+
+  await page.getByRole('button', { name: 'Filter' }).click();
+  await page.getByLabel('Campaign source').fill('Partner');
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(cell('Partner enquiry', 'utm_source')).toHaveText('Partner');
+  const filtered = await downloadCsv();
+  assert.ok(filtered.includes('Partner enquiry'));
+  assert.equal(filtered.split('\r\n').length, 2);
+
+  await page.goto(`${origin}/edit/${form.id}`);
+  await expect(capture).toBeChecked();
+  await capture.uncheck();
+  await save.click();
+  await expect(state).toHaveText('Saved');
+  await publish.click();
+  await expect(state).toHaveText('Published');
+  const disabled = await publicForm();
+  assert.equal(disabled.capture_campaign, false);
+  assert.equal(Object.hasOwn(disabled, 'campaign'), false);
+  await submit({ answers: { notes: 'Disabled' }, campaign: { utm_source: 'Ignored' } });
+  assert.deepEqual((await query({ search: 'Disabled' })).responses[0].campaign, {});
+  assert.deepEqual((await query({ source: 'Newsletter' })).responses, original);
+  for (const [method, suffix] of [['get', ''], ['post', '/query']]) {
+    assert.equal((await anonymous.request[method](`${origin}${ownerPath}/responses${suffix}`)).status(), 401);
+  }
+  // Delete through the owner API after the assertions so a cleanup error cannot mask a failure.
+  assert.ok((await ownerRequest('delete', ownerPath)).ok());
+  console.log('Campaign attribution verified: tagged links and iframe, blank results, source-filtered CSV, replay, opt-out and owner-only access.');
 }
 
 const alertRecipient = 'owner@copper-finch.example.invalid';
