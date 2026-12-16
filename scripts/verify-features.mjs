@@ -19,6 +19,113 @@ async function createPublished(ownerRequest, title, questions) {
   return publication.json();
 }
 
+export async function verifyFollowUpQueues({ db, ownerRequest, anonymous, origin, page }) {
+  const form = await (await ownerRequest('post', '/api/forms', { data: { title: 'Fictional follow-up' } })).json();
+  const path = `/api/forms/${form.id}`;
+  const publicPath = `${origin}/api/public/forms/${form.id}`;
+  const questions = [
+    { id: 'topic', title: 'Topic', type: 'multiple', required: true,
+      options: ['Web', 'Event', 'Other'], rules: { Other: 'end' }, defaultNext: '' },
+    { id: 'call', title: 'Request a call?', type: 'yesno', required: true, defaultNext: '' },
+  ];
+  const saveDraft = data => ownerRequest('put', path, { data: { ...form, questions, ...data } });
+  const query = async data => (await ownerRequest('post', `${path}/responses/query`, { data })).json();
+  const editor = `${origin}/edit/${form.id}`;
+  const results = `${origin}/responses/${form.id}`;
+  const responseRows = page.locator('.responses-table tbody tr');
+  try {
+    const initialDraft = await saveDraft({});
+    assert.equal(initialDraft.status(), 200);
+    const invalid = await saveDraft({ follow_up_routing: {
+      defaultQueue: 'General', rules: [{ questionId: 'topic', choice: 'Unknown', queue: 'Web team' }],
+    } });
+    assert.equal(invalid.status(), 400, 'Routing must refer to a choice that exists');
+
+    await page.goto(editor);
+    await page.getByLabel('Default queue').fill('General enquiries');
+    const addRule = page.getByRole('button', { name: 'Add routing rule' });
+    await addRule.click();
+    const firstRule = page.getByRole('group', { name: 'Rule 1', exact: true });
+    await firstRule.getByLabel('Choice question').selectOption('topic');
+    await firstRule.getByLabel('Answer', { exact: true }).selectOption('Web');
+    await firstRule.getByLabel('Queue name').fill('Web team');
+    await addRule.click();
+    const secondRule = page.getByRole('group', { name: 'Rule 2', exact: true });
+    await secondRule.getByLabel('Choice question').selectOption('call');
+    await secondRule.getByLabel('Answer', { exact: true }).selectOption('Yes');
+    await secondRule.getByLabel('Queue name').fill('Calls team');
+    const save = page.getByRole('button', { name: 'Save draft' });
+    await save.click();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+    await page.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(page.locator('#publication-state')).toHaveText('Published');
+
+    await page.reload();
+    await expect(firstRule.getByLabel('Queue name')).toHaveValue('Web team');
+    await firstRule.getByLabel('Queue name').fill('New web team');
+    await save.click();
+    await expect(page.locator('#save-state')).toHaveText('Saved');
+
+    const previewOpened = page.waitForEvent('popup');
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    const preview = await previewOpened;
+    try {
+      await preview.getByRole('button', { name: 'Other' }).click();
+      await preview.getByRole('button', { name: 'Submit' }).click();
+      await expect(preview.getByRole('heading', { name: 'Preview complete' })).toBeVisible();
+    } finally {
+      await preview.close();
+    }
+    assert.equal((await query({})).total, 0, 'Preview creates no response');
+
+    const publication = await (await anonymous.request.get(publicPath)).json();
+    assert.equal(Object.hasOwn(publication, 'follow_up_routing'), false);
+    const submit = async data => {
+      const response = await anonymous.request.post(`${publicPath}/submit`, { data });
+      assert.equal(response.status(), 200);
+      assert.deepEqual(await response.json(), { ok: true });
+    };
+    const web = { version: publication.version, submissionId: randomUUID(), answers: { topic: 'Web', call: 'Yes' } };
+    await submit(web);
+    await submit(web);
+    await submit({ ...web, submissionId: randomUUID(), answers: { topic: 'Event', call: 'Yes' } });
+    await submit({ ...web, submissionId: randomUUID(), answers: { topic: 'Other', call: 'Yes' } });
+    assert.equal((await query({})).total, 3);
+    const webResults = await query({ queue: 'Web team' });
+    assert.equal(webResults.total, 1, 'The first matching rule wins and replay adds no response');
+    assert.equal((await query({ queue: 'Calls team' })).total, 1);
+    const general = await query({ queue: 'General enquiries' });
+    assert.equal(general.total, 1, 'A skipped question cannot route a response');
+    assert.deepEqual(general.responses[0].answers, { topic: 'Other' });
+    const responseId = webResults.responses[0].id;
+    const handledPath = `${path}/responses/${responseId}/handled`;
+    assert.equal((await anonymous.request.put(origin + handledPath)).status(), 401);
+    assert.equal((await page.request.put(origin + handledPath, { headers: { origin } })).status(), 403);
+    assert.equal((await ownerRequest('put', `/api/forms/unrelated/responses/${responseId}/handled`)).status(), 404);
+
+    await page.getByRole('button', { name: 'Publish changes' }).click();
+    await expect(page.locator('#publication-state')).toHaveText('Published');
+    const updated = await (await anonymous.request.get(publicPath)).json();
+    await submit({ ...web, version: updated.version, submissionId: randomUUID() });
+    assert.equal((await query({ queue: 'New web team' })).total, 1);
+    await page.goto(results);
+    const filter = page.getByLabel('Follow-up queue');
+    await filter.selectOption('Web team');
+    await expect(responseRows).toHaveCount(1);
+    await expect(responseRows.first()).toContainText('Web team');
+    await responseRows.first().getByRole('button', { name: 'Mark handled' }).click();
+    await expect(responseRows.first().getByRole('cell', { name: 'Handled', exact: true })).toBeFocused();
+    await page.reload();
+    await filter.selectOption('Web team');
+    await expect(responseRows).toHaveCount(1);
+    await expect(responseRows.first().getByRole('cell', { name: 'Handled', exact: true })).toBeVisible();
+    assert.equal((await query({ queue: 'Web team' })).responses[0].id, responseId);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM response_alerts a JOIN responses r ON r.id=a.response_id WHERE r.form_id=$1', [form.id])).rows[0].count, 0);
+  } finally {
+    await ownerRequest('delete', path);
+  }
+}
+
 export async function verifyResponseFilters({ db, ownerRequest, anonymous, origin, page }) {
   const questions = [
     { id: 'message', title: 'Message', type: 'short', required: true },
@@ -513,6 +620,21 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
     await capture(page, 'alerts-phone-enabled');
 
+    await page.goto(`${origin}/edit/${form.id}`);
+    const previewOpened = page.waitForEvent('popup');
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    const preview = await previewOpened;
+    try {
+      await preview.getByLabel('Contact email').fill('preview@example.invalid');
+      await preview.getByRole('button', { name: 'Next' }).click();
+      await preview.getByRole('button', { name: 'Submit' }).click();
+      await expect(preview.getByRole('heading', { name: 'Preview complete' })).toBeVisible();
+    } finally {
+      await preview.close();
+    }
+    assert.deepEqual(await get(), { enabled: true, configured: true, queued: 0, accepted: 0, failed: 0, unconfirmed: 0 });
+    assert.equal(provider.requests.length, 0, 'Preview sends no alert even when alerts are enabled');
+
     const valid = { answers: { email:'casey.alert@example.invalid', notes:'Fictional private answer' }, submissionId: randomUUID(), version: form.published_version };
     assert.equal((await post({ ...valid, submissionId: 'invalid' })).status(), 400);
     assert.equal((await post({ ...valid, answers: { email:'bad' } })).status(), 400);
@@ -558,7 +680,7 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
 
     assert.equal((await post({ ...valid, submissionId:randomUUID(), answers:{ email:'casey.failed@example.invalid' } })).status(), 200);
     await expect.poll(async () => (await get()).failed).toBe(1);
-    await page.reload();
+    await page.goto(`${origin}/responses/${form.id}`);
     await expect(page.locator('#alert-delivery')).toContainText('1 failed');
     await expect(page.locator('#alert-delivery')).toContainText('1 accepted by provider');
     await expect(page.getByText('casey.failed@example.invalid', { exact:true })).toBeVisible();

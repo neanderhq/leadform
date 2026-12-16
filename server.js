@@ -2,7 +2,7 @@ import express from 'express';
 import session from 'express-session';
 import connectPgSimple from 'connect-pg-simple';
 import { rateLimit } from 'express-rate-limit';
-import { validEmail } from './public/validation.js';
+import { defaultFollowUpQueue, maxFollowUpRules, maxQueueNameLength, routingChoices, validEmail } from './public/validation.js';
 import { Pool } from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,11 +77,13 @@ const loginLimit = rateLimit({ windowMs: 15 * 60_000, limit: 10, skipSuccessfulR
 const publisherLinkLimit = rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false });
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const now = () => new Date().toISOString();
+const defaultRouting = { defaultQueue: defaultFollowUpQueue, rules: [] };
 const parseForm = ({ published_snapshot, alerts_recipient_revision: _recipientRevision, ...row }) => ({
   ...row,
   ...(row.response_count === undefined ? {} : { response_count: Number(row.response_count) }),
   questions: JSON.parse(row.questions),
   design: JSON.parse(row.design),
+  follow_up_routing: row.follow_up_routing ?? defaultRouting,
   published_version: published_snapshot?.version ?? null
 });
 
@@ -321,21 +323,61 @@ const validateQuestions = questions => {
   }
   return { valid: true };
 };
+const validQueueName = name => typeof name === 'string' && name.length > 0
+  && name.length <= maxQueueNameLength && !/[\u0000-\u001f\u007f]/.test(name);
+
+function validateRouting(routing, questions) {
+  if (!routing || typeof routing.defaultQueue !== 'string' || !Array.isArray(routing.rules)
+      || routing.rules.length > maxFollowUpRules) {
+    return { error: `Configure a default queue and up to ${maxFollowUpRules} routing rules.` };
+  }
+  const defaultQueue = routing.defaultQueue.trim();
+  if (!validQueueName(defaultQueue)) return { error: 'Enter a valid default queue name.' };
+  const rules = [];
+  const questionById = new Map(questions.map(question => [question.id, question]));
+  const matches = new Set();
+  for (const [index, rule] of routing.rules.entries()) {
+    const label = `Follow-up rule ${index + 1}`;
+    const question = questionById.get(rule?.questionId);
+    if (!routingChoices(question).includes(rule?.choice)) {
+      return { error: `${label}: select an available choice answer.` };
+    }
+    const queue = typeof rule.queue === 'string' ? rule.queue.trim() : '';
+    if (!validQueueName(queue)) return { error: `${label}: enter a valid queue name.` };
+    const key = JSON.stringify([rule.questionId, rule.choice]);
+    if (matches.has(key)) return { error: `${label}: this choice already has a queue.` };
+    matches.add(key);
+    rules.push({ questionId: rule.questionId, choice: rule.choice, queue });
+  }
+  return { routing: { defaultQueue, rules } };
+}
 app.get('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
   const row = await db.get('SELECT * FROM forms WHERE id=?', [req.params.id]);
   row ? res.json(parseForm(row)) : res.status(404).json({ error: 'Form not found' });
 }));
 app.put('/api/forms/:id', ownerOnly, asyncRoute(async (req, res) => {
-  const { title, description, questions, design } = req.body || {};
+  const { title, description, questions, design, follow_up_routing } = req.body || {};
   const validation = validateQuestions(questions);
   if (!validation.valid) return res.status(400).json({ error: validation.error, ...(validation.questionIndex === undefined ? {} : { questionIndex: validation.questionIndex }) });
   if (!isValidDesign(design)) return res.status(400).json({ error: 'Invalid design configuration' });
   const savedDesign = { ...defaultDesign, ...design };
-  const row = await db.get(
-    'UPDATE forms SET title=?,description=?,questions=?,design=?,updated_at=?,draft_version=draft_version+1 WHERE id=? RETURNING *',
-    [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), now(), req.params.id]
-  );
-  return row ? res.json(parseForm(row)) : res.status(404).json({ error: 'Form not found' });
+  const result = await inTransaction(async client => {
+    const { rows: [current] } = await client.query(
+      'SELECT follow_up_routing FROM forms WHERE id=$1 FOR NO KEY UPDATE', [req.params.id],
+    );
+    if (!current) return { status: 404, error: 'Form not found' };
+    const { routing, error } = validateRouting(
+      follow_up_routing === undefined ? current.follow_up_routing ?? defaultRouting : follow_up_routing,
+      questions,
+    );
+    if (error) return { status: 400, error };
+    const { rows: [row] } = await client.query(
+      'UPDATE forms SET title=$1,description=$2,questions=$3,design=$4,follow_up_routing=$5,updated_at=$6,draft_version=draft_version+1 WHERE id=$7 RETURNING *',
+      [String(title || 'Untitled form').slice(0, 200), String(description || '').slice(0, 2000), JSON.stringify(questions), JSON.stringify(savedDesign), JSON.stringify(routing), now(), req.params.id],
+    );
+    return { row };
+  });
+  return result.row ? res.json(parseForm(result.row)) : res.status(result.status).json({ error: result.error });
 }));
 app.post('/api/forms/:id/publish', ownerOnly, asyncRoute(async (req, res) => {
   const version = req.body?.version;
@@ -345,7 +387,7 @@ app.post('/api/forms/:id/publish', ownerOnly, asyncRoute(async (req, res) => {
   const row = await db.get(`
     UPDATE forms SET published_snapshot=jsonb_build_object(
       'version', draft_version, 'title', title, 'description', description,
-      'questions', questions::jsonb, 'design', design::jsonb
+      'questions', questions::jsonb, 'design', design::jsonb, 'follow_up_routing', follow_up_routing
     )
     WHERE id=? AND draft_version=? AND jsonb_array_length(questions::jsonb)>0
     RETURNING *
@@ -368,7 +410,10 @@ const responseExportMaxRows = 500;
 const responseExportMaxMiB = 8;
 const responseExportMaxBytes = responseExportMaxMiB * 1024 * 1024;
 const validResponsePage = page => Number.isSafeInteger(page) && page >= 1 && page <= 1000000;
-const formatResponse = row => ({ id: row.id, answers: JSON.parse(row.answers), submittedAt: row.submitted_at });
+const formatResponse = row => ({
+  id: row.id, answers: JSON.parse(row.answers), submittedAt: row.submitted_at,
+  queue: row.follow_up_queue, handledAt: row.handled_at,
+});
 
 app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
   const { page: rawPage = '1' } = req.query;
@@ -379,7 +424,7 @@ app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
   const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
   if (!form) return res.status(404).json({ error: 'Form not found' });
   const rows = await db.all(`
-    SELECT r.id, r.answers, r.submitted_at
+    SELECT r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at
     FROM (
       SELECT id, submitted_at FROM responses WHERE form_id=?
       ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
@@ -394,6 +439,14 @@ app.get('/api/forms/:id/responses', ownerOnly, asyncRoute(async (req, res) => {
   });
 }));
 
+app.put('/api/forms/:id/responses/:responseId/handled', ownerOnly, asyncRoute(async (req, res) => {
+  const row = await db.get(`
+    UPDATE responses SET handled_at=COALESCE(handled_at, statement_timestamp())
+    WHERE form_id=? AND id=? RETURNING handled_at
+  `, [req.params.id, req.params.responseId]);
+  return row ? res.json({ handledAt: row.handled_at }) : res.status(404).json({ error: 'Response not found' });
+}));
+
 const isUtcDay = value => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
   const date = new Date(value + 'T00:00:00.000Z');
@@ -401,7 +454,7 @@ const isUtcDay = value => {
 };
 
 app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res) => {
-  const { search = '', from = '', to = '', page = 1, exportAll = false } = req.body ?? {};
+  const { search = '', from = '', to = '', queue = '', page = 1, exportAll = false } = req.body ?? {};
   if (typeof search !== 'string' || search.length > 200 || search.includes(String.fromCharCode(0))) {
     return res.status(400).json({ error: 'Enter search text of up to 200 characters.' });
   }
@@ -412,6 +465,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
   if (!validResponsePage(page) || typeof exportAll !== 'boolean') {
     return res.status(400).json({ error: 'Invalid response page.' });
   }
+  if (queue !== '' && !validQueueName(queue)) return res.status(400).json({ error: 'Invalid follow-up queue.' });
 
   const form = await db.get('SELECT published_snapshot FROM forms WHERE id=?', [req.params.id]);
   if (!form) return res.status(404).json({ error: 'Form not found' });
@@ -420,6 +474,10 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
   const term = search.trim();
   const where = ['r.form_id=?'];
   const params = [req.params.id];
+  if (queue) {
+    where.push('r.follow_up_queue=?');
+    params.push(queue);
+  }
   if (from) {
     where.push('r.submitted_at>=?');
     params.push(from + 'T00:00:00.000Z');
@@ -442,7 +500,7 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
              SELECT count(*)::int AS total, COALESCE(sum(octet_length(r.answers)), 0) AS bytes
              FROM candidates JOIN responses r USING (id)
            )
-      SELECT export_size.total, export_size.bytes, r.id, r.answers, r.submitted_at
+      SELECT export_size.total, export_size.bytes, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at
       FROM export_size
       LEFT JOIN candidates c ON export_size.total<=? AND export_size.bytes<=?
       LEFT JOIN responses r ON r.id=c.id
@@ -457,19 +515,24 @@ app.post('/api/forms/:id/responses/query', ownerOnly, asyncRoute(async (req, res
     return res.json({ questions, responses: total ? rows.map(formatResponse) : [], total, pageSize: responsePageSize });
   }
 
-  const rows = await db.all(`
+  const [rows, savedQueues] = await Promise.all([db.all(`
     WITH matching AS NOT MATERIALIZED (${matching}),
          response_page AS (
            SELECT * FROM matching ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?
          )
-    SELECT response_count.total, r.id, r.answers, r.submitted_at
+    SELECT response_count.total, r.id, r.answers, r.submitted_at, r.follow_up_queue, r.handled_at
     FROM (SELECT count(*)::int AS total FROM matching) AS response_count
     LEFT JOIN response_page p ON true
     LEFT JOIN responses r ON r.id=p.id
     ORDER BY p.submitted_at DESC, p.id DESC
-  `, [...params, responsePageSize, (page - 1) * responsePageSize]);
+  `, [...params, responsePageSize, (page - 1) * responsePageSize]),
+  db.all('SELECT DISTINCT follow_up_queue FROM responses WHERE form_id=?', [req.params.id])]);
+  const routing = form.published_snapshot?.follow_up_routing ?? defaultRouting;
+  const queues = [...new Set([routing.defaultQueue, ...routing.rules.map(rule => rule.queue),
+    ...savedQueues.map(row => row.follow_up_queue)])].sort((a, b) => a.localeCompare(b));
   res.json({
     questions,
+    queues,
     responses: rows[0].id === null ? [] : rows.map(formatResponse),
     total: rows[0].total,
     pageSize: responsePageSize,
@@ -523,7 +586,8 @@ const publicForm = async id => {
 app.get('/api/public/forms/:id', asyncRoute(async (req, res) => {
   const form = await publicForm(req.params.id);
   if (!form) return res.status(404).json({ error: 'Form not found' });
-  res.json(form);
+  const { id, version, title, description, questions, design } = form;
+  res.json({ id, version, title, description, questions, design });
 }));
 const nextId = (question, value, allQuestions, index) => {
   let target;
@@ -565,7 +629,8 @@ const workspaceHourlyLimit = 300;
 const alertHourlyLimit = 20;
 const formChanged = { status: 409, error: 'This form changed while you were answering. Reload to use the current version.' };
 
-async function savePublicResponse({ form, token, responseId, answers, oversizedAnswer }) {
+async function savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer }) {
+  const answers = JSON.stringify(cleaned);
   return inTransaction(async client => {
     // Keep the publication stable and serialize replays for this form.
     const { rows: [current] } = await client.query(
@@ -609,10 +674,13 @@ async function savePublicResponse({ form, token, responseId, answers, oversizedA
       return { status: 429, error: 'The submission limit has been reached. Try again later.', retryAfter: 3600 - seconds % 3600 };
     }
 
+    const routing = form.follow_up_routing ?? defaultRouting;
+    const queue = routing.rules.find(rule => Object.hasOwn(cleaned, rule.questionId)
+      && cleaned[rule.questionId] === rule.choice)?.queue ?? routing.defaultQueue;
     const { rows: [saved] } = await client.query(`
       WITH saved AS (
-        INSERT INTO responses (id,form_id,answers,submitted_at)
-        VALUES ($1,$2,$3,$4)
+        INSERT INTO responses (id,form_id,answers,submitted_at,follow_up_queue)
+        VALUES ($1,$2,$3,$4,$6)
         ON CONFLICT (id) DO NOTHING
         RETURNING id, form_id
       ), queued AS (
@@ -628,7 +696,7 @@ async function savePublicResponse({ form, token, responseId, answers, oversizedA
       )
       SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
     `, [responseId, form.id, answers, now(),
-      alerts.binding && (used.get('alerts') ?? 0) < alertHourlyLimit ? JSON.stringify(alerts.binding) : null]);
+      alerts.binding && (used.get('alerts') ?? 0) < alertHourlyLimit ? JSON.stringify(alerts.binding) : null, queue]);
     if (!saved.id) return (await findReplay()) ?? formChanged;
 
     const charged = saved.queued ? scopes : ['workspace', formScope];
@@ -655,7 +723,7 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return res.status(400).json({ error: 'Invalid submission' });
   const path = pathForAnswers(questions, incoming);
   if (!path.length && questions.length) return res.status(400).json({ error: 'Form is not complete' });
-  const cleaned = {};
+  const cleaned = Object.create(null);
   let oversizedAnswer;
   for (const id of path) {
     const question = questions.find(item => item.id === id);
@@ -677,8 +745,7 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
   const responseId = token
     ? crypto.createHash('sha256').update(JSON.stringify([form.id, token.toLowerCase()])).digest('hex')
     : crypto.randomUUID();
-  const answers = JSON.stringify(cleaned);
-  const { status, error, questionId, retryAfter, queued } = await savePublicResponse({ form, token, responseId, answers, oversizedAnswer });
+  const { status, error, questionId, retryAfter, queued } = await savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer });
   if (error) {
     if (retryAfter !== undefined) res.set('Retry-After', String(retryAfter));
     return res.status(status).json({ error, questionId });

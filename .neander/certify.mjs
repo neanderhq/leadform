@@ -87,47 +87,108 @@ try {
   formId = form.id;
   assert.ok(formId);
   const path = `/api/forms/${formId}`;
-  const draft = await (await app(path, 200, 'PUT', {
+  const questions = [{
+    id: 'topic', title: 'Enquiry topic', type: 'multiple', required: true,
+    options: ['Website', 'Workshop', 'Other'], defaultNext: '',
+  }, { id: 'name', title: 'Project name', type: 'short', required: true }];
+  const routing = {
+    defaultQueue: 'General enquiries',
+    rules: [
+      { questionId: 'topic', choice: 'Website', queue: 'Web projects' },
+      { questionId: 'topic', choice: 'Workshop', queue: 'Workshop bookings' },
+    ],
+  };
+  const saveDraft = async follow_up_routing => (await app(path, 200, 'PUT', {
     title, design: form.design,
-    questions: [{ id: 'name', title: 'Project name', type: 'short', required: true }],
+    questions, follow_up_routing,
   })).json();
+  const draft = await saveDraft(routing);
   await app(`${path}/publish`, 200, 'POST', { version: draft.draft_version });
   await app(`${path}/alerts`, 200, 'PUT', { enabled: true });
 
+  const changed = await saveDraft({
+    ...routing,
+    rules: [{ ...routing.rules[0], queue: 'Web consultations' }, routing.rules[1]],
+  });
   const publicPath = `/api/public/forms/${formId}`;
-  const published = await (await app(publicPath, 200, 'GET', undefined, true)).json();
+  const readPublic = async () => (await app(publicPath, 200, 'GET', undefined, true)).json();
+  const published = await readPublic();
   assert.equal(published.title, title);
-  const answers = { name: `Fictional project ${randomUUID()}` };
-  await app(`${publicPath}/submit`, 200, 'POST', { version: published.version, answers }, true);
-  const responses = await (await app(`${path}/responses`)).json();
-  assert.equal(responses.responses.length, 1);
-  assert.deepEqual(responses.responses[0].answers, answers);
-  responseId = responses.responses[0].id;
-  assert.ok(responseId);
+  assert.equal(published.version, draft.draft_version, 'Saving draft routing keeps the previous publication live');
+  assert.equal(Object.hasOwn(published, 'follow_up_routing'), false, 'Public forms omit queue names and routing rules');
+  const makeSubmission = (topic, version = published.version) => ({
+    version, submissionId: randomUUID(),
+    answers: { topic, name: `Fictional project ${randomUUID()}` },
+  });
+  const submit = data => app(`${publicPath}/submit`, 200, 'POST', data, true);
+  const query = async queue => (await app(`${path}/responses/query`, 200, 'POST', { queue })).json();
+  const enquiries = [
+    ['Web projects', makeSubmission('Website')],
+    ['Workshop bookings', makeSubmission('Workshop')],
+    ['General enquiries', makeSubmission('Other')],
+  ];
+  for (const [, submission] of enquiries) await submit(submission);
+  await submit(enquiries[0][1]);
+  assert.equal((await query('')).total, 3, 'Replay adds no response');
+  for (const [queue, submission] of enquiries) {
+    const result = await query(queue);
+    assert.equal(result.total, 1, `Exactly one response in ${queue}`);
+    assert.equal(result.responses[0].queue, queue);
+    assert.deepEqual(result.responses[0].answers, submission.answers);
+  }
+  const [original] = (await query('Web projects')).responses;
+  responseId = original.id;
+  assert.equal(original.handledAt, null);
+  const handle = `${path}/responses/${responseId}/handled`;
+  await app(path, 401, 'GET', undefined, true);
+  await app(`${path}/responses`, 401, 'GET', undefined, true);
+  await app(`${path}/responses/query`, 401, 'POST', { queue: 'Web projects' }, true);
+  await app(handle, 401, 'PUT', undefined, true);
+  const handled = await (await app(handle, 200, 'PUT')).json();
+  assert.ok(handled.handledAt);
+  assert.deepEqual(await (await app(handle, 200, 'PUT')).json(), handled, 'Handling is idempotent');
+  assert.equal((await query('Web projects')).responses[0].handledAt, handled.handledAt, 'Reopening Results preserves handling');
+
+  await app(`${path}/publish`, 200, 'POST', { version: changed.draft_version });
+  const afterPublish = await readPublic();
+  assert.equal(afterPublish.version, changed.draft_version);
+  const newEnquiry = makeSubmission('Website', afterPublish.version);
+  await submit(newEnquiry);
+  const historical = await query('Web projects');
+  assert.equal(historical.total, 1, 'The old queue remains filterable after republishing');
+  assert.deepEqual(historical.responses[0], { ...original, ...handled });
+  const newQueue = await query('Web consultations');
+  assert.equal(newQueue.total, 1);
+  assert.deepEqual(newQueue.responses[0].answers, newEnquiry.answers);
+  assert.equal((await query('')).total, 4);
 
   const inspected = new Set();
+  const delivered = new Set();
+  const expectedAlerts = 4;
   let accepted = 0;
   const deadline = Date.now() + 150_000;
-  while ((!messageId || accepted !== 1) && Date.now() < deadline) {
+  while ((delivered.size < expectedAlerts || accepted !== expectedAlerts) && Date.now() < deadline) {
     const status = await (await app(`${path}/alerts`)).json();
     assert.equal(status.enabled && status.configured, true, 'Response alerts stay enabled and configured');
     assert.equal(status.failed, 0, 'The app marked the response alert as failed');
     assert.equal(status.unconfirmed, 0, 'The response alert send was not confirmed');
     accepted = status.accepted;
+    assert.equal(status.queued + accepted <= expectedAlerts, true, 'Replay adds no alert');
     for (const summary of (await mailbox('/messages'))['hydra:member']) {
       if (inspected.has(summary.id) || summary.subject !== 'New Leadform response') continue;
       const message = await mailbox(`/messages/${encodeURIComponent(summary.id)}`);
+      inspected.add(summary.id);
       const content = [message.text, ...(message.html || [])].join('\n');
       if (content.includes(`${origin.origin}/responses/${formId}`) && message.to.some(item => item.address === inbox)) {
         messageId = message.id;
-        break;
+        delivered.add(message.id);
       }
-      inspected.add(summary.id);
     }
-    if (!messageId || accepted !== 1) await pause(3_000);
+    if (delivered.size < expectedAlerts || accepted !== expectedAlerts) await pause(3_000);
   }
-  assert.equal(accepted, 1, 'The app records a provider-accepted response alert');
-  assert.ok(messageId, 'Leadform delivers an alert for the submitted form');
+  assert.equal(accepted, expectedAlerts, 'One provider-accepted response alert per saved response');
+  assert.equal(delivered.size, expectedAlerts, 'Each alert reaches the same inbox with the private Results link');
+  console.log('Follow-up queues verified: two choice routes, default, draft isolation, historical route, persisted handling, replay, and anonymous denial.');
 } finally {
   try {
     if (formId) await app(`/api/forms/${formId}`, 200, 'DELETE');

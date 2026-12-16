@@ -15,7 +15,7 @@ import { startAuthEmulator } from './test-native-auth.mjs';
 import { startPublisherFixture } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
-  startControlledAlertProvider, verifyInlineEmbed, verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
+  startControlledAlertProvider, verifyFollowUpQueues, verifyInlineEmbed, verifyResponseAlerts, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
 
 const exec = promisify(execFile);
@@ -128,13 +128,14 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
     `);
     const before = await legacyDb.query('SELECT id,title,published_snapshot FROM forms');
     const responsesBefore = await legacyDb.query('SELECT * FROM responses ORDER BY id');
+    const migratedResponses = responsesBefore.rows.map(row => ({ ...row, follow_up_queue: 'General', handled_at: null }));
     await startRuntime({
       ...provider.config,
       DATABASE_URL: schemaUrl(runtimeDatabase, schema),
       ...(authorizedRecipient ? { LEADFORM_ALERT_TO: authorizedRecipient } : {}),
     }, provider.sdkEnvironment(providerHostname));
     assert.deepEqual((await legacyDb.query('SELECT id,title,published_snapshot FROM forms')).rows, before.rows);
-    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
+    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, migratedResponses);
     const optIn = () => legacyDb.query('SELECT alerts_enabled,alerts_recipient_revision FROM forms');
     assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
     assert.deepEqual((await legacyDb.query('SELECT alert_recipient FROM leadform_workspace')).rows,
@@ -154,7 +155,7 @@ async function verifyLegacyUpgrade(schema, authorizedRecipient) {
         data: { username: 'admin', password: environment.OWNER_PASSWORD },
       }));
     } finally { await owner.close(); }
-    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, responsesBefore.rows);
+    assert.deepEqual((await legacyDb.query('SELECT * FROM responses ORDER BY id')).rows, migratedResponses);
     assert.deepEqual((await optIn()).rows, [{ alerts_enabled:true, alerts_recipient_revision:authorizedRecipient ? 1 : null }]);
     if (authorizedRecipient) provider.responses.push({ status:200, body:{ MessageId:'legacy-native-accepted' } });
     const response = await fetch(origin.origin + '/api/public/forms/legacy-form/submit', {
@@ -394,6 +395,7 @@ try {
   assert.ok(csv.includes('casey.template@example.invalid') && csv.includes('Alex Rivera'));
 
   await verifyResponseFilters({ db, ownerRequest, anonymous, origin: origin.origin, page });
+  await verifyFollowUpQueues({ db, ownerRequest, anonymous, origin: origin.origin, page });
   await verifyInlineEmbed({ ownerRequest, anonymous, origin: origin.origin, page });
   await verifyUnconfiguredAlerts({ db, ownerRequest, origin: origin.origin, page });
 
@@ -458,7 +460,7 @@ try {
     }
   }
   assert.deepEqual(pageErrors, []);
-  console.log((localNode ? 'Local production-process' : 'Built-image') + ' verification passed: workspace setup, owner login, seeded editor, private drafts, publication, public submission, responses/CSV and restart persistence.');
+  console.log((localNode ? 'Local production-process' : 'Built-image') + ' verification passed: workspace setup, owner login, seeded editor, private drafts, publication, public submission, follow-up queues, responses/CSV and restart persistence.');
 } catch (error) {
   if (!localNode) {
     const logs = await exec('docker', ['logs', '--tail', '80', name]).catch(() => ({ stdout: '', stderr: '' }));

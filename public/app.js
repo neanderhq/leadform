@@ -1,4 +1,4 @@
-import { validEmail } from './validation.js';
+import { maxFollowUpRules, maxQueueNameLength, routingChoices, validEmail } from './validation.js';
 const app = document.querySelector('#app');
 const questionTypes = [['short','Short text'],['email','Email'],['number','Number'],['multiple','Multiple choice'],['yesno','Yes / No'],['rating','Rating (1–5)']];
 const defaults = { primary: '#171717', background: '#ffffff', text: '#171717', logo:'' };
@@ -396,6 +396,99 @@ function mountColorPickers(root) {
     paint();
   }
 }
+function mountFollowUpRouting(markUnsaved) {
+  document.querySelector('#questions').closest('.panel').insertAdjacentHTML('afterend', DOMPurify.sanitize(`
+    <section class="panel follow-up-panel" aria-labelledby="follow-up-heading">
+      <h2 id="follow-up-heading" class="section-label">Follow-up queues</h2>
+      <p class="hint">The first matching rule assigns the queue. Other responses go to the default queue. Publish to apply changes.</p>
+      <label class="field"><span class="label">Default queue</span>
+        <input class="control" id="follow-up-default" maxlength="${maxQueueNameLength}">
+      </label>
+      <div id="follow-up-rules"></div>
+      <button class="button" id="add-follow-up-rule" type="button">${icon('plus')}Add routing rule</button>
+    </section>
+  `));
+  const defaultQueue = document.querySelector('#follow-up-default');
+  const rules = document.querySelector('#follow-up-rules');
+  const addRule = document.querySelector('#add-follow-up-rule');
+  const setOptions = (select, choices, selected) => {
+    select.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
+    select.value = choices.some(([value]) => value === selected) ? selected : '';
+  };
+  const updateChoices = () => {
+    const questions = currentForm.questions;
+    const available = questions.filter(question => routingChoices(question).some(Boolean));
+    addRule.disabled = !available.length || currentForm.follow_up_routing.rules.length >= maxFollowUpRules;
+    [...rules.children].forEach((row, index) => {
+      const rule = currentForm.follow_up_routing.rules[index];
+      const question = questions.find(item => item.id === rule.questionId);
+      setOptions(row.querySelector('[data-routing-question]'),
+        [['', 'Choose a question'], ...available.map(item => [item.id, item.title || `Question ${questions.indexOf(item) + 1}`])],
+        rule.questionId,
+      );
+      setOptions(row.querySelector('[data-routing-choice]'),
+        [['', 'Choose an answer'], ...routingChoices(question).filter(Boolean).map(choice => [choice, choice])],
+        rule.choice,
+      );
+    });
+  };
+  const renderRules = () => {
+    rules.innerHTML = DOMPurify.sanitize(currentForm.follow_up_routing.rules.map((rule, index) => `
+      <fieldset class="follow-up-rule">
+        <legend>Rule ${index + 1}</legend>
+        <div class="two-col">
+          <label class="field"><span class="label">Choice question</span><select class="control" data-routing-question></select></label>
+          <label class="field"><span class="label">Answer</span><select class="control" data-routing-choice></select></label>
+        </div>
+        <label class="field"><span class="label">Queue name</span>
+          <input class="control" data-routing-name value="${esc(rule.queue)}" maxlength="${maxQueueNameLength}">
+        </label>
+        <button class="button small" type="button" data-routing-remove>Remove rule</button>
+      </fieldset>
+    `).join(''));
+    updateChoices();
+  };
+  defaultQueue.value = currentForm.follow_up_routing.defaultQueue;
+  defaultQueue.oninput = () => {
+    currentForm.follow_up_routing.defaultQueue = defaultQueue.value;
+    markUnsaved();
+  };
+  rules.oninput = event => {
+    if (!event.target.matches('[data-routing-name]')) return;
+    currentForm.follow_up_routing.rules[[...rules.children].indexOf(event.target.closest('fieldset'))].queue = event.target.value;
+    markUnsaved();
+  };
+  rules.onchange = event => {
+    if (!event.target.matches('select')) return;
+    const rule = currentForm.follow_up_routing.rules[[...rules.children].indexOf(event.target.closest('fieldset'))];
+    if (event.target.matches('[data-routing-question]')) {
+      rule.questionId = event.target.value;
+      rule.choice = '';
+      updateChoices();
+    } else {
+      rule.choice = event.target.value;
+    }
+    markUnsaved();
+  };
+  rules.onclick = event => {
+    const button = event.target.closest('[data-routing-remove]');
+    if (!button) return;
+    const index = [...rules.children].indexOf(button.closest('fieldset'));
+    currentForm.follow_up_routing.rules.splice(index, 1);
+    markUnsaved();
+    renderRules();
+    (rules.children[index]?.querySelector('[data-routing-question]') ?? (addRule.disabled ? defaultQueue : addRule)).focus();
+  };
+  addRule.onclick = () => {
+    currentForm.follow_up_routing.rules.push({ questionId: '', choice: '', queue: '' });
+    markUnsaved();
+    renderRules();
+    rules.lastElementChild.querySelector('[data-routing-question]').focus();
+  };
+  renderRules();
+  return updateChoices;
+}
+
 function renderEditor() {
   const form=currentForm;form.design={...defaults,...form.design};form.questions ||= [];
   editorDirty=false;
@@ -434,6 +527,10 @@ function renderEditor() {
     updatePublication();
     document.querySelectorAll('[data-question-error]').forEach(error => error.textContent = '');
   };
+  const updateRoutingChoices = mountFollowUpRouting(markUnsaved);
+  document.querySelector('#questions').addEventListener('input', event => {
+    if (event.target.matches('[data-qtitle], [data-option]')) updateRoutingChoices();
+  });
   const updateLogoPreview=()=>{
     const image=document.querySelector('#logo-preview');
     const empty=document.querySelector('#logo-preview-empty');
@@ -452,6 +549,7 @@ function renderEditor() {
     const container = document.querySelector('#questions');
     container.innerHTML = DOMPurify.sanitize(currentForm.questions.map((q, i) => questionTemplate(q, i, currentForm.questions)).join(''));
     attachQuestionEvents();
+    updateRoutingChoices();
     const question = id && container.querySelector(`[data-question="${CSS.escape(id)}"]`);
     if (!question) return;
     for (const selector of focusSelectors) {
@@ -513,6 +611,10 @@ function renderEditor() {
       savedForm = saved;
       if (editVersion === version) {
         currentForm = saved;
+        document.querySelector('#follow-up-default').value = saved.follow_up_routing.defaultQueue;
+        document.querySelectorAll('[data-routing-name]').forEach((input, index) => {
+          input.value = saved.follow_up_routing.rules[index].queue;
+        });
         editorDirty = false;
         setSaveState('Saved', 'ok');
         showToast('Saved');
@@ -880,10 +982,14 @@ function responseTable(questions, responses) {
   const heading = questions.map(q => `<th>${esc(q.title)}</th>`).join('');
   const rows = responses.map(response => {
     const cells = questions.map(q => `<td data-label="${esc(q.title)}">${esc(response.answers[q.id] ?? '')}</td>`).join('');
-    return `<tr><td data-label="Submitted">${esc(formatDateTime(response.submittedAt))} UTC</td>${cells}</tr>`;
+    const handling = response.handledAt
+      ? 'Handled'
+      : `<button class="button small" type="button" data-mark-handled="${esc(response.id)}">Mark handled</button>`;
+    return `<tr><td data-label="Submitted">${esc(formatDateTime(response.submittedAt))} UTC</td>${cells}
+      <td data-label="Follow-up queue">${esc(response.queue)}</td><td data-label="Status">${handling}</td></tr>`;
   }).join('');
   return `<div class="responses-table-wrap"><table class="responses-table">
-    <thead><tr><th>Submitted</th>${heading}</tr></thead><tbody>${rows}</tbody>
+    <thead><tr><th>Submitted</th>${heading}<th>Follow-up queue</th><th>Status</th></tr></thead><tbody>${rows}</tbody>
   </table></div>`;
 }
 
@@ -917,9 +1023,10 @@ function drawCalendar(calendar, calendars) {
   calendar.element.innerHTML = DOMPurify.sanitize(`<div class="calendar-head"><button type="button" class="calendar-nav" data-step="-1" aria-label="Previous month">${icon('chevronLeft')}</button><span class="calendar-title">${esc(title)}</span><button type="button" class="calendar-nav" data-step="1" aria-label="Next month">${icon('chevronRight')}</button></div><div class="calendar-grid">${weekdays}${cells.join('')}</div>`);
 }
 async function responsesView(id) {
-  const endpoint = `/api/forms/${encodeURIComponent(id)}/responses/query`;
+  const responsesEndpoint = `/api/forms/${encodeURIComponent(id)}/responses`;
+  const endpoint = responsesEndpoint + '/query';
   const query = values => api(endpoint, {method:'POST',body:json(values)});
-  const emptyFilters = {search:'',from:'',to:''};
+  const emptyFilters = {search:'',from:'',to:'',queue:''};
   try {
     const alertsEndpoint = `/api/forms/${encodeURIComponent(id)}/alerts`;
     const [form, initial, alertStatus] = await Promise.all([
@@ -957,6 +1064,8 @@ async function responsesView(id) {
           <span id="response-count" class="visually-hidden" role="status"></span>
         </div>
         <div class="toolbar-controls">
+          <label class="visually-hidden" for="response-queue">Follow-up queue</label>
+          <select id="response-queue" class="control" name="queue"></select>
           <label class="visually-hidden" for="response-search">Search answers</label>
           <div class="input-icon toolbar-search">${icon('search')}<input id="response-search" class="control" name="search" type="search" maxlength="200" placeholder="Search responses"></div>
           <div class="popover-wrap">
@@ -989,6 +1098,7 @@ async function responsesView(id) {
     const count = document.querySelector('#response-count');
     const applied = document.querySelector('#active-response-filters');
     const results = document.querySelector('#response-results');
+    const queueFilter = document.querySelector('#response-queue');
     const pager = document.querySelector('.response-pagination');
     const previous = document.querySelector('#previous-response-page');
     const next = document.querySelector('#next-response-page');
@@ -1005,13 +1115,16 @@ async function responsesView(id) {
       if (message) error.focus();
     };
     const render = () => {
-      const filtered = Boolean(active.search || active.from || active.to);
+      const filtered = Boolean(active.search || active.from || active.to || active.queue);
       const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
       count.textContent = `${data.total} ${filtered ? 'matching' : 'completed'} ${data.total === 1 ? 'response' : 'responses'}`;
       const criteria = [];
       if (active.search) criteria.push(`Text “${active.search}”`);
       if (active.from) criteria.push(`from ${active.from}`);
       if (active.to) criteria.push(`through ${active.to}`);
+      if (active.queue) criteria.push(`Queue “${active.queue}”`);
+      queueFilter.replaceChildren(new Option('All queues', ''), ...data.queues.map(queue => new Option(queue, queue)));
+      queueFilter.value = active.queue;
       applied.textContent = criteria.join(' · ');
       applied.hidden = !filtered;
       document.querySelector('#response-count-pill').textContent = String(data.total);
@@ -1034,6 +1147,7 @@ async function responsesView(id) {
     const load = async (values, requestedPage = 1, moveFocus = false) => {
       if (pending) return;
       pending = true;
+      queueFilter.disabled = true;
       showError('');
       exportButton.disabled = true;
       results.setAttribute('aria-busy', 'true');
@@ -1048,6 +1162,7 @@ async function responsesView(id) {
       } finally {
         pending = false;
         if (results.isConnected) {
+          queueFilter.disabled = false;
           results.removeAttribute('aria-busy');
           render();
           if (moveFocus && error.hidden) {
@@ -1075,6 +1190,7 @@ async function responsesView(id) {
       calendar.input.addEventListener('change', () => { calendar.view = null; drawCalendars(); });
     }
     drawCalendars();
+    queueFilter.onchange = () => load({...active, queue:queueFilter.value});
     filters.addEventListener('submit', event => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(filters));
@@ -1091,9 +1207,34 @@ async function responsesView(id) {
     };
     previous.onclick = () => load(active, page - 1, true);
     next.onclick = () => load(active, page + 1, true);
+    results.onclick = async event => {
+      const button = event.target.closest('[data-mark-handled]');
+      if (!button || pending) return;
+      const response = data.responses.find(row => row.id === button.dataset.markHandled);
+      pending = true;
+      button.setAttribute('aria-disabled', 'true');
+      queueFilter.disabled = true;
+      showError('');
+      try {
+        const saved = await api(`${responsesEndpoint}/${encodeURIComponent(response.id)}/handled`, {method:'PUT'});
+        response.handledAt = saved.handledAt;
+        if (!button.isConnected) return;
+        const status = button.parentElement;
+        status.textContent = 'Handled';
+        status.tabIndex = -1;
+        status.focus();
+      } catch (updateError) {
+        if (button.isConnected) showError(updateError.message);
+      } finally {
+        pending = false;
+        button.removeAttribute('aria-disabled');
+        queueFilter.disabled = false;
+      }
+    };
     exportButton.onclick = async () => {
       if (pending || data.total === 0) return;
       pending = true;
+      queueFilter.disabled = true;
       exportButton.disabled = true;
       showError('');
       try {
@@ -1106,6 +1247,7 @@ async function responsesView(id) {
       } finally {
         pending = false;
         if (results.isConnected) {
+          queueFilter.disabled = false;
           render();
           if (error.hidden) exportButton.focus();
         }
