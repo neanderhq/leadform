@@ -1,6 +1,9 @@
-import { GoogleAuth } from "google-auth-library";
+import { createRequire } from "node:module";
 import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+
+const requireRuntime = createRequire("/run/secrets/package.json");
+
 export class AppError extends Error {
   constructor(message, status) {
     super(message);
@@ -26,29 +29,50 @@ function managedAuth() {
   return { emulator, tenantId, auth, apiKey, root };
 }
 
-const google = new GoogleAuth();
-
 function unavailable() {
   return new AppError("Publisher verification is temporarily unavailable. Try again in a moment.", 503);
 }
 
+async function previewOwnerEmail() {
+  const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
+  if (!helper) throw new AppError("Publish in Neander before setting up Leadform.", 503);
+  let email;
+  try {
+    const { requestPreviewOwner } = requireRuntime(helper);
+    email = await requestPreviewOwner();
+  } catch { throw unavailable(); }
+  if (email === null) throw new AppError("Only the project owner can set up Leadform in Preview.", 403);
+  if (typeof email !== "string" || !email.trim()) throw unavailable();
+  return email;
+}
+
 async function firstPublisherEmail() {
   const address = process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
-  if (!address) throw new AppError("Publish in Neander before setting up Leadform.", 503);
+  if (!address) return previewOwnerEmail();
+  const mode = process.env.NEANDER_AUTH_CREDENTIAL_MODE;
   const url = URL.parse(address);
-  const local = url?.protocol === "http:" && ["127.0.0.1", "host.docker.internal"].includes(url.hostname) && Boolean(managedAuth().emulator);
-  if (!url || (!local && url.protocol !== "https:") || url.pathname !== "/cloud/auth/first-publisher" ||
+  if (!url || url.pathname !== "/cloud/auth/first-publisher" ||
       url.username || url.password || url.search || url.hash) throw unavailable();
+
   let response;
   try {
-    const token = local ? undefined : await (await google.getIdTokenClient(url.href)).idTokenProvider.fetchIdToken(url.href);
-    response = await fetch(url, { method: "POST", headers: token ? { authorization: `Bearer ${token}` } : undefined,
-      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000) });
+    if (mode === "app-pass") {
+      const runtime = URL.parse(process.env.NEANDER_PUBLISHED_RUNTIME_URL ?? "");
+      if (url.protocol !== "https:" || runtime?.href !== `${url.origin}/`) throw unavailable();
+      const { requestFirstPublisher } = requireRuntime("./publisher.cjs");
+      response = await requestFirstPublisher();
+    } else if (mode === undefined && url.protocol === "http:" &&
+        ["127.0.0.1", "host.docker.internal"].includes(url.hostname) && managedAuth().emulator) {
+      response = await fetch(url, { method: "POST", redirect: "error",
+        cache: "no-store", signal: AbortSignal.timeout(8000) });
+    } else {
+      throw unavailable();
+    }
   } catch { throw unavailable(); }
-  if (response.status === 409) throw new AppError("The original publisher needs to verify their account in Neander.", 409);
-  if (!response.ok) throw unavailable();
+  if (response?.status === 409) throw new AppError("The original publisher needs to verify their account in Neander.", 409);
+  if (!response?.ok) throw unavailable();
   const body = await response.json().catch(() => null);
-  if (typeof body?.email !== "string") throw unavailable();
+  if (typeof body?.email !== "string" || !body.email.trim()) throw unavailable();
   return body.email;
 }
 

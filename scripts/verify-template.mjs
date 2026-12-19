@@ -12,7 +12,7 @@ import { Client } from 'pg';
 import { seed } from '../.neander/seed.mjs';
 import { verifyFirstUse } from './verify-first-use.mjs';
 import { startAuthEmulator } from './test-native-auth.mjs';
-import { startPublisherFixture } from './publisher-fixture.mjs';
+import { startPublisherFixture, writePublisherAdapter } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
   startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
@@ -34,6 +34,7 @@ assert.ok(['127.0.0.1', 'localhost'].includes(origin.hostname));
 const name = `leadform-template-check-${randomUUID().slice(0, 12)}`;
 const directory = await mkdtemp(join(tmpdir(), 'leadform-template-'));
 const bundle = join(directory, 'neander_environment');
+const publisherAdapter = join(directory, 'publisher.cjs');
 const runtimeDatabase = new URL(databaseUrl);
 if (!localNode && process.platform === 'darwin' && ['localhost', '127.0.0.1'].includes(runtimeDatabase.hostname)) runtimeDatabase.hostname = 'host.docker.internal';
 const environment = { DATABASE_URL: runtimeDatabase.href, OWNER_PASSWORD: process.env.OWNER_PASSWORD, SESSION_SECRET: process.env.SESSION_SECRET, APP_ORIGIN: origin.origin };
@@ -72,6 +73,8 @@ async function startRuntime(settings = {}, sdkEnvironment = {}) {
     await writeRuntime(settings);
     await exec('docker', [
       'run', '--detach', '--name', name, '--mount', `type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`,
+      ...(settings.NEANDER_AUTH_CREDENTIAL_MODE === 'app-pass'
+        ? ['--mount', `type=bind,src=${publisherAdapter},dst=/run/secrets/publisher.cjs,readonly`] : []),
       ...networking, ...Object.entries(sdkEnvironment).flatMap(([key, value]) => ['--env', key + '=' + value]), image,
     ], { timeout: 60000 });
   }
@@ -235,10 +238,22 @@ try {
   const { FIREBASE_AUTH_EMULATOR_HOST, ...authBindings } = auth.runtimeEnvironment;
   const freshDatabaseUrl = new URL(schemaUrl(runtimeDatabase, freshSchema));
   freshDatabaseUrl.searchParams.set('application_name', freshSchema);
+  const runtimeOrigin = 'https://published-runtime.example.test';
+  if (!localNode) await writePublisherAdapter(publisherAdapter);
   await startRuntime({
     DATABASE_URL: freshDatabaseUrl.href,
-    ...authBindings, NEANDER_AUTH_FIRST_PUBLISHER_URL: publisher.url,
-  }, { FIREBASE_AUTH_EMULATOR_HOST });
+    ...authBindings,
+    ...(localNode ? { NEANDER_AUTH_FIRST_PUBLISHER_URL: publisher.url } : {
+      NEANDER_AUTH_FIRST_PUBLISHER_URL: runtimeOrigin + '/cloud/auth/first-publisher',
+      NEANDER_AUTH_CREDENTIAL_MODE: 'app-pass',
+    }),
+  }, {
+    FIREBASE_AUTH_EMULATOR_HOST,
+    ...(!localNode && {
+      NEANDER_PUBLISHED_RUNTIME_URL: runtimeOrigin,
+      LEADFORM_TEST_PUBLISHER_URL: publisher.url,
+    }),
+  });
   await verifyFirstUse({ browser, origin:origin.origin, ownerEmail, ownerPassword:environment.OWNER_PASSWORD,
     restart, publisher, db, schema:freshSchema });
   await stopRuntime();
