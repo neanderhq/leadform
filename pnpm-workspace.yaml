@@ -9,3 +9,6 @@ overrides:
 minimumReleaseAgeExclude:
   - '@aws-sdk/client-sesv2@3.1185.0'
   - minimatch@11.0.10
+allowBuilds:
+  '@firebase/util': false
+  protobufjs: false
