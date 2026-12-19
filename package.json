@@ -8,7 +8,7 @@
     "dev": "NODE_ENV=development node --env-file-if-exists=.env --watch server.js",
     "build": "node --check server.js && node --check owner-auth.js && node --check publisher.js && node --check response-alerts.js && node --check response-alert-email.js && node --check public/app.js",
     "check": "npm run build && node --check db/schema.mjs && node --check .neander/seed.mjs && node --check scripts/verify-template.mjs && node --check scripts/verify-first-use.mjs && node --check scripts/verify-features.mjs",
-    "test": "node --test scripts/template.test.mjs",
+    "test": "node --test scripts/template.test.mjs scripts/shared-publisher.test.mjs",
     "db:seed": "node --env-file-if-exists=.env .neander/seed.mjs",
     "test:template": "node scripts/verify-template.mjs",
     "test:policy": "python3 scripts/check_repository.py",
@@ -24,7 +24,6 @@
     "express-rate-limit": "8.7.5",
     "express-session": "^1.18.1",
     "firebase-admin": "14.5.1",
-    "google-auth-library": "11.3.4",
     "pg": "^8.23.1"
   },
   "devDependencies": {
