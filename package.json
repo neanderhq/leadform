@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
-    "firebase-tools": "15.37.0"
+    "firebase-tools": "15.40.0"
   },
   "license": "MIT",
   "overrides": {
