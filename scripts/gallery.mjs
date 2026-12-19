@@ -226,12 +226,14 @@ async function captureGallery(browser, localOrigin, password, directory) {
     await page.goto(resultsPath);
     await verifyFilteredResults();
     const firstResult = page.getByText('Morgan Vale', { exact: true });
-    await firstResult.scrollIntoViewIfNeeded();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page.locator('#active-response-filters')).toBeInViewport();
     await expect(firstResult).toBeInViewport();
     await capture(page, 'filtered-responses.png');
 
     await page.goto(resultsPath);
     const alerts = await openEmailAlerts(page);
+    await expect(alerts).toBeInViewport({ ratio: 1 });
     await expect(alerts.getByRole('checkbox', { name: 'Email me about new responses' })).toBeChecked();
     await expect(alerts.getByRole('status')).toHaveText('0 queued · 5 accepted by provider');
     await capture(page, 'response-alerts.png');

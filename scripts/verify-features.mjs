@@ -867,8 +867,9 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.equal((await ownerRequest('put', endpoint, { data:{enabled:'true'} })).status(), 400);
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`${origin}/responses/${form.id}`);
-    await page.getByRole('button', { name: 'Email alerts' }).click();
-    const toggle = page.getByRole('checkbox', { name: 'Email me about new responses' });
+    const alerts = await openEmailAlerts(page);
+    await expect(alerts).toBeInViewport({ ratio: 1 });
+    const toggle = alerts.getByRole('checkbox', { name: 'Email me about new responses' });
     await expect(toggle).not.toBeChecked();
     await toggle.press('Space');
     await expect.poll(async () => (await get()).enabled).toBe(true);
