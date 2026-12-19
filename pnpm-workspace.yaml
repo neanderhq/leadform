@@ -1,0 +1,14 @@
+# pnpm serves the gallery. npm ci still installs the Firebase CLI for the
+# production smoke suite, which is the only caller of the Firebase emulator.
+overrides:
+  firebase-tools: "-"
+  gaxios>uuid: 11.1.1
+  rimraf>glob: 14.0.6
+  glob: 14.0.6
+  glob>minimatch: 11.0.10
+minimumReleaseAgeExclude:
+  - '@aws-sdk/client-sesv2@3.1185.0'
+  - minimatch@11.0.10
+allowBuilds:
+  '@firebase/util': false
+  protobufjs: false

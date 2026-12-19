@@ -299,6 +299,7 @@ input[type=checkbox]:disabled{opacity:.5;cursor:not-allowed}
   .toolbar-search{flex:1;width:auto;min-width:0}
   .calendar-pair{grid-template-columns:1fr}
   .filter-popover{max-height:70vh;overflow:auto}
+  .alerts-popover{left:0;right:auto}
 }
 #alert-settings-link.alerts-link{display:inline-flex;align-items:center;gap:6px;margin-top:12px;font-size:13px}
 .alerts-section{padding:20px}

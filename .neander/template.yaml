@@ -20,7 +20,7 @@ included:
   - Inline embed setup
   - Neander-managed email for optional owner alerts
   - PostgreSQL migrations and fictional forms and responses
-thumbnail: .neander/thumbnail.png
+thumbnail: .neander/screenshots/cover.png
 screenshots:
   - .neander/screenshots/form-editor.png
   - .neander/screenshots/embed-setup.png

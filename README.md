@@ -6,7 +6,7 @@ A single-owner form builder for enquiries, feedback and registrations.
 
 **Neander library:** Leadform · **Category:** Forms & Surveys
 
-![Leadform with fictional sample data](.neander/thumbnail.png)
+![Leadform with fictional sample data](.neander/screenshots/cover.png)
 
 ## What you can build
 

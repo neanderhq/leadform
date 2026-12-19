@@ -806,7 +806,7 @@ app.use('/vendor/inter/files', express.static(path.join(interRoot, 'files'), { i
 app.use(express.static(publicRoot));
 app.get('/{*splat}', (_req, res) => res.sendFile('index.html', { root: publicRoot }));
 const port = Number(process.env.PORT) || 3000;
-app.listen(port, '0.0.0.0');
+app.listen(port, process.env.LEADFORM_LISTEN_HOST || '0.0.0.0');
 await initializeSchema(pgPool);
 await adoptLegacyOwner(process.env.OWNER_PASSWORD);
 await adoptLegacyAlertRecipient(process.env.LEADFORM_ALERT_TO?.trim());

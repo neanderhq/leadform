@@ -31,6 +31,11 @@ def main():
         require(bool(scripts.get(name)), f'Missing {name} command')
     require(scripts['test:production'] == scripts['test:template'], 'Production entry point must preserve the app smoke suite')
     require('test:policy' in scripts['verify'] and 'build' in scripts['verify'], 'verify must include policy and build')
+    gallery = yaml.safe_load((ROOT / '.neander/template.yaml').read_text())
+    frames = json.loads((ROOT / 'scripts/gallery-frames.json').read_text())
+    require(scripts.get('gallery') == 'node scripts/gallery.mjs', 'Keep the deterministic gallery entry point')
+    require([gallery['thumbnail'], *gallery['screenshots']] ==
+            [f'.neander/screenshots/{name}' for name in frames], 'Gallery and capture order must agree')
     recipe = yaml.safe_load((ROOT / '.neander/compose.yaml').read_text())
     environment = {(item['service'], item['name']): item for item in recipe['x-neander']['environment']}
     publisher = environment.get(('app', 'NEANDER_AUTH_FIRST_PUBLISHER_URL'), {})
