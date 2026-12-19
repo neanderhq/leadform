@@ -76,9 +76,15 @@ needed. Linux CI uses host networking; Docker Desktop on macOS uses
 `host.docker.internal` for the local test database. These are local/container
 checks, not production Cloud Run or managed Neon acceptance.
 
-`.neander/thumbnail.png` is an actual screenshot of the seeded application.
-Set `NEANDER_TEMPLATE_SCREENSHOT` to an absolute PNG path during verification to
-regenerate it. Regular CI leaves the committed screenshot unchanged.
+Run `pnpm install --frozen-lockfile --ignore-scripts`, then
+`pnpm exec playwright install chromium` and `pnpm gallery` in a clean checkout.
+Use the pnpm version pinned in `package.json` and Node 24 or newer for this
+capture workflow. The command builds the app, starts its own PostgreSQL and
+production-mode Node processes, and writes the cover and ordered PNGs to
+`.neander/screenshots/`. Docker is the default database runner. To use an
+installed PostgreSQL instead, set `LEADFORM_GALLERY_PG_BIN` to the directory
+containing `initdb` and `pg_ctl`. Both start a new disposable database.
+The normal application verification still uses `npm ci`.
 
 The caller pins the shared workflow to
 `a4835cf2d2ce09b9462610107bdd022efd1b36c8`; its private installer remains pinned to

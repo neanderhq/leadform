@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { seed } from '../.neander/seed.mjs';
+import { signInOwner } from './browser-journeys.mjs';
 import { verifyFirstUse } from './verify-first-use.mjs';
 import { startAuthEmulator } from './test-native-auth.mjs';
 import { startPublisherFixture, writePublisherAdapter } from './publisher-fixture.mjs';
@@ -283,11 +284,7 @@ try {
 
   assert.equal((await anonymous.request.get(`${origin.origin}/api/forms`)).status(), 401);
   assert.equal((await anonymous.request.post(`${origin.origin}/api/login`, { headers: { origin: origin.origin, 'x-csrf-token': anonymousState.csrfToken }, data: { username: 'admin', password: 'leadform123' } })).status(), 401);
-  await page.goto(origin.origin);
-  await page.getByLabel('Username').fill('admin');
-  await page.getByLabel('Password').fill(environment.OWNER_PASSWORD);
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Your forms' })).toBeVisible();
+  await signInOwner(page, origin.origin, environment.OWNER_PASSWORD);
   await expect(page.locator('.form-card')).toHaveCount(3);
   await expect(page.getByRole('heading', { name: 'Project enquiry', exact: true })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);

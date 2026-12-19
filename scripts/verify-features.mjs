@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
+import { applyResponseFilters, openEmailAlerts, openEmbedDialog } from './browser-journeys.mjs';
 
 async function capture(page, name) {
   const directory = process.env.LEADFORM_TEST_CAPTURE_DIR;
@@ -288,11 +289,7 @@ export async function verifyResponseFilters({ db, ownerRequest, anonymous, origi
     await capture(page, 'filters-desktop-results');
     await page.setViewportSize({ width: 375, height: 812 });
     const search = page.getByRole('searchbox', { name: 'Search answers' });
-    await search.fill(filters.search);
-    await page.getByRole('button', { name: 'Filter', exact: true }).click();
-    await page.getByLabel('From date (UTC)').fill(start);
-    await page.getByLabel('To date (UTC)').fill(final);
-    await page.getByRole('button', { name: 'Apply', exact: true }).press('Enter');
+    await applyResponseFilters(page, filters);
     await expect(page.locator('#response-count')).toHaveText('21 matching responses');
     await expect(page.locator('#active-response-filters')).toContainText('cOpPeR % fInCh');
     await expect(page.locator('#next-response-page')).toBeEnabled();
@@ -445,9 +442,7 @@ export async function verifyInlineEmbed({ ownerRequest, anonymous, origin, page 
     await publish(draft);
     await page.reload();
     const embedButton = page.getByRole('button', { name: 'Embed on website' });
-    await embedButton.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Embed on your website' });
-    await expect(dialog).toBeVisible();
+    const dialog = await openEmbedDialog(page);
     snippet = await dialog.getByLabel('Embed code').inputValue();
     assert.ok(snippet.includes(`src="${embed}"`) && snippet.includes('title='));
     await capture(page, 'embed-desktop-snippet');
@@ -655,7 +650,7 @@ export async function verifyUnconfiguredAlerts({ page, ownerRequest, db, origin 
   assert.equal((await ownerRequest('put', endpoint, { data: { enabled: true } })).status(), 409);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM response_alerts')).rows[0].count, 0);
   await page.goto(origin + '/responses/sample-project-enquiry');
-  await page.getByRole('button', { name: 'Email alerts' }).click();
+  await openEmailAlerts(page);
   await expect(page.getByText('Email delivery is not configured for this workspace.')).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Email me about new responses' })).toBeDisabled();
   await capture(page, 'alerts-desktop-unconfigured');
