@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+
+export function writePublisherAdapter(path) {
+  return writeFile(path, `
+exports.requestFirstPublisher = () => fetch(process.env.LEADFORM_TEST_PUBLISHER_URL, {
+  method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+});
+`, { mode: 0o644 });
+}
 
 export async function startPublisherFixture(hostname = '127.0.0.1') {
   let email = '';

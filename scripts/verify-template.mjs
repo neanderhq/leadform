@@ -12,7 +12,7 @@ import { Client } from 'pg';
 import { seed } from '../.neander/seed.mjs';
 import { verifyFirstUse } from './verify-first-use.mjs';
 import { startAuthEmulator } from './test-native-auth.mjs';
-import { startPublisherFixture } from './publisher-fixture.mjs';
+import { startPublisherFixture, writePublisherAdapter } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
   startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
@@ -239,11 +239,7 @@ try {
   const freshDatabaseUrl = new URL(schemaUrl(runtimeDatabase, freshSchema));
   freshDatabaseUrl.searchParams.set('application_name', freshSchema);
   const runtimeOrigin = 'https://published-runtime.example.test';
-  if (!localNode) {
-    await writeFile(publisherAdapter, `exports.requestFirstPublisher = () => fetch(${JSON.stringify(publisher.url)}, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-    });\n`, { mode: 0o644 });
-  }
+  if (!localNode) await writePublisherAdapter(publisherAdapter);
   await startRuntime({
     DATABASE_URL: freshDatabaseUrl.href,
     ...authBindings,
@@ -251,7 +247,13 @@ try {
       NEANDER_AUTH_FIRST_PUBLISHER_URL: runtimeOrigin + '/cloud/auth/first-publisher',
       NEANDER_AUTH_CREDENTIAL_MODE: 'app-pass',
     }),
-  }, { FIREBASE_AUTH_EMULATOR_HOST, NEANDER_PUBLISHED_RUNTIME_URL: runtimeOrigin });
+  }, {
+    FIREBASE_AUTH_EMULATOR_HOST,
+    ...(!localNode && {
+      NEANDER_PUBLISHED_RUNTIME_URL: runtimeOrigin,
+      LEADFORM_TEST_PUBLISHER_URL: publisher.url,
+    }),
+  });
   await verifyFirstUse({ browser, origin:origin.origin, ownerEmail, ownerPassword:environment.OWNER_PASSWORD,
     restart, publisher, db, schema:freshSchema });
   await stopRuntime();

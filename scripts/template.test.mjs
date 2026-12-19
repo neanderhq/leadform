@@ -2,9 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import Module from 'node:module';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { examples } from '../.neander/seed.mjs';
 import { sendPublisherLink, verifyPublisher } from '../publisher.js';
 import { renderResponseAlert } from '../response-alert-email.js';
+import { startPublisherFixture, writePublisherAdapter } from './publisher-fixture.mjs';
 
 for (const missing of ['DATABASE_URL', 'SESSION_SECRET', 'APP_ORIGIN']) {
   test(`startup rejects missing ${missing} before serving the app`, () => {
@@ -51,6 +56,28 @@ test('response email encodes the same protected action in both formats', () => {
 const runtimeOrigin = 'https://published-runtime.example.test';
 const publisherEndpoint = runtimeOrigin + '/cloud/auth/first-publisher';
 const publisherEmail = 'owner@example.test';
+
+test('the mounted test adapter reads the publisher fixture URL at runtime', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'leadform-publisher-adapter-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'publisher.cjs');
+  await writePublisherAdapter(path);
+  const { requestFirstPublisher } = await import(pathToFileURL(path));
+  const publisher = await startPublisherFixture();
+  t.after(() => publisher.close());
+  const previous = process.env.LEADFORM_TEST_PUBLISHER_URL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.LEADFORM_TEST_PUBLISHER_URL;
+    else process.env.LEADFORM_TEST_PUBLISHER_URL = previous;
+  });
+  process.env.LEADFORM_TEST_PUBLISHER_URL = publisher.url;
+
+  assert.equal((await requestFirstPublisher()).status, 409);
+  publisher.setEmail(publisherEmail);
+  const response = await requestFirstPublisher();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { email: publisherEmail });
+});
 
 function publisherEnvironment(t) {
   const originalEnv = process.env;
