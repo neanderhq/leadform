@@ -53,6 +53,17 @@ export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPasswor
     const setupUrl = origin + '/api/owner/setup';
     const postSetup = (email, code, timeout = 15_000) =>
       owner.request.post(setupUrl, { headers, data: { code, email, password: ownerPassword }, timeout });
+    const rejectedLink = await postSetup(ownerEmail, 'invalid-fixture-sign-in-code');
+    assert.equal(rejectedLink.status(), 401);
+    assert.deepEqual(await rejectedLink.json(), { error: 'This sign-in link is invalid or expired. Request a new link.' });
+    const rejectedSession = await owner.request.get(origin + '/api/session');
+    assert.equal(rejectedSession.status(), 200);
+    const { owner: signedIn, ownerReady } = await rejectedSession.json();
+    assert.equal(signedIn, false);
+    assert.equal(ownerReady, false);
+    const { rowCount: rejectedOwnerCount } = await db.query(`SELECT 1 FROM ${schema}.leadform_owner`);
+    assert.equal(rejectedOwnerCount, 0);
+
     const setupCapacity = 4;
     const heldFailures = publisher.holdResponses();
     const failedSetups = Promise.allSettled(Array.from({ length: setupCapacity }, () =>
