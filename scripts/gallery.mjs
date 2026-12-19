@@ -132,7 +132,11 @@ const studioPage = `<!doctype html>
   header { background: #e7ddd0; padding: 18px max(32px, calc((100vw - 1160px) / 2)); font-weight: 700; font-size: 24px; }
   main { max-width: 1160px; margin: 56px auto; padding: 0 24px; display: grid; grid-template-columns: 1fr 1.15fr; gap: 64px; }
   h1 { font-size: 72px; line-height: 1; letter-spacing: -.045em; margin: 12px 0 24px; }
-  iframe { width: 100%; height: 650px; border: 1px solid #dacbbb; border-radius: 14px; display: block; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: minmax(0, 1fr); gap: 24px; margin: 24px auto; }
+    h1 { font-size: 40px; overflow-wrap: anywhere; }
+  }
+  iframe { box-sizing: border-box; width: 100%; height: 650px; border: 1px solid #dacbbb; border-radius: 14px; display: block; }
 </style></head><body><header>Copper Finch Studio</header><main>
   <section><p>Community workshops</p><h1>Make something together</h1>
   <p>Join a hands-on session in printmaking or bookbinding. Tell us what you’re interested in and we’ll help you find the right workshop.</p></section>
