@@ -31,6 +31,13 @@ def main():
         require(bool(scripts.get(name)), f'Missing {name} command')
     require(scripts['test:production'] == scripts['test:template'], 'Production entry point must preserve the app smoke suite')
     require('test:policy' in scripts['verify'] and 'build' in scripts['verify'], 'verify must include policy and build')
+    recipe = yaml.safe_load((ROOT / '.neander/compose.yaml').read_text())
+    environment = {(item['service'], item['name']): item for item in recipe['x-neander']['environment']}
+    publisher = environment.get(('app', 'NEANDER_AUTH_FIRST_PUBLISHER_URL'), {})
+    mode = environment.get(('app', 'NEANDER_AUTH_CREDENTIAL_MODE'), {})
+    for binding in (publisher, mode):
+        require(binding.get('source') == 'provisioned' and binding.get('provider') == 'IdentityPlatform'
+                and binding.get('required') is False, 'First publisher requires both provisioned IdentityPlatform bindings')
     workflows = ROOT / '.github/workflows'
     for file in workflows.glob('*.yml'):
         raw = file.read_text()
