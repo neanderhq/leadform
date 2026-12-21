@@ -16,7 +16,7 @@ import { startAuthEmulator } from './test-native-auth.mjs';
 import { startPublisherFixture, writePublisherAdapter } from './publisher-fixture.mjs';
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
-  startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
+  fixtureClientIpHeader, startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
   verifyResponseAlerts, verifyResponseEstimates, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
 
@@ -498,7 +498,8 @@ try {
   for (const row of deletedResponses) await db.query('INSERT INTO responses (id,form_id,answers,submitted_at) VALUES ($1,$2,$3,$4)', [row.id, row.form_id, row.answers, row.submitted_at]);
   await stopRuntime();
   controlledProvider = await startControlledAlertProvider();
-  await startRuntime(controlledProvider.config, controlledProvider.sdkEnvironment(providerHostname));
+  await startRuntime({ ...controlledProvider.config, TRUSTED_CLIENT_IP_HEADER: fixtureClientIpHeader },
+    controlledProvider.sdkEnvironment(providerHostname));
   const previousWorkspace = (await db.query('SELECT * FROM leadform_workspace WHERE id=1')).rows[0];
   try {
     await verifyResponseAlerts({
