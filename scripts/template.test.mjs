@@ -46,7 +46,7 @@ test('response email encodes the same protected action in both formats', () => {
   const old = renderResponseAlert(origin, id, false);
   const branded = renderResponseAlert(origin, id, true);
 
-  assert.deepEqual(old, { Subject: { Data: 'New Leadform response' }, Body: { Text: { Data: originalText } } });
+  assert.deepEqual(old, { Subject: { Data: 'New Lead Capture Forms response' }, Body: { Text: { Data: originalText } } });
   assert.deepEqual(branded.Subject, old.Subject);
   assert.ok(branded.Body.Text.Data.startsWith(originalText + '\n\n'));
   assert.ok(branded.Body.Html.Data.includes('href="' + action.replaceAll("'", '&#39;') + '"'));

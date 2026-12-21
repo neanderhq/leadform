@@ -41,7 +41,7 @@ async function previewOwnerEmail() {
     const { requestPreviewOwner } = requireRuntime(helper);
     email = await requestPreviewOwner();
   } catch { throw unavailable(); }
-  if (email === null) throw new AppError("Only the project owner can set up Leadform in Preview.", 403);
+  if (email === null) throw new AppError("Only the project owner can set up Lead Capture Forms in Preview.", 403);
   if (typeof email !== "string" || !email.trim()) throw unavailable();
   return email;
 }

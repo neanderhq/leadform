@@ -1,12 +1,12 @@
-# Leadform
+# Lead Capture Forms
 
 A single-owner form builder for enquiries, feedback and registrations.
 
 **Product inspiration:** Form-building workflows: conditional questions, public forms and response collection.
 
-**Neander library:** Leadform · **Category:** Forms & Surveys
+**Neander library:** Lead Capture Forms · **Category:** Forms & Surveys
 
-![Leadform with fictional sample data](.neander/screenshots/cover.png)
+![Lead Capture Forms with fictional sample data](.neander/screenshots/cover.png)
 
 ## What you can build
 
@@ -17,7 +17,7 @@ A single-owner form builder for enquiries, feedback and registrations.
 
 ## How this fits into Neander
 
-This is the open-source app behind Neander’s **Leadform** starter. Neander
+This is the open-source app behind Neander’s **Lead Capture Forms** starter. Neander
 provides its PostgreSQL database, app origin, runtime secrets and managed email.
 Local runs use a disposable database and fictional verification settings.
 
