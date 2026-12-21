@@ -5,6 +5,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     DATABASE_URL=*) export DATABASE_URL="${line#*=}" ;;
     APP_ORIGIN=*) export APP_ORIGIN="${line#*=}" ;;
+    TRUSTED_CLIENT_IP_HEADER=*) export TRUSTED_CLIENT_IP_HEADER="${line#*=}" ;;
     OWNER_PASSWORD=*) export OWNER_PASSWORD="${line#*=}" ;;
     SESSION_SECRET=*) export SESSION_SECRET="${line#*=}" ;;
     LEADFORM_ALERT_TO=*) export LEADFORM_ALERT_TO="${line#*=}" ;;

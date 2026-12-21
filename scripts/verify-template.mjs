@@ -17,7 +17,7 @@ import { startPublisherFixture, writePublisherAdapter } from './publisher-fixtur
 import { hashOwnerPassword } from '../owner-auth.js';
 import {
   fixtureClientIpHeader, startControlledAlertProvider, verifyCampaignAttribution, verifyFollowUpQueues, verifyInlineEmbed,
-  verifyResponseAlerts, verifyResponseEstimates, verifyResponseFilters, verifyUnconfiguredAlerts,
+  verifyResponseAlerts, verifyResponseCsv, verifyResponseEstimates, verifyResponseFilters, verifyUnconfiguredAlerts,
 } from './verify-features.mjs';
 
 const exec = promisify(execFile);
@@ -445,6 +445,7 @@ try {
   assert.ok(csv.includes('casey.template@example.invalid') && csv.includes('Alex Rivera'));
 
   await verifyResponseFilters({ db, ownerRequest, anonymous, origin: origin.origin, page });
+  await verifyResponseCsv({ ownerRequest, anonymous, origin: origin.origin, page });
   await verifyFollowUpQueues({ db, ownerRequest, anonymous, origin: origin.origin, page });
   await verifyInlineEmbed({ ownerRequest, anonymous, origin: origin.origin, page });
   await verifyUnconfiguredAlerts({ db, ownerRequest, origin: origin.origin, page });
