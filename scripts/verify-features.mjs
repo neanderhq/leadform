@@ -239,6 +239,47 @@ export async function verifyFollowUpQueues({ db, ownerRequest, anonymous, origin
   }
 }
 
+export async function verifyResponseCsv({ ownerRequest, anonymous, origin, page }) {
+  const form = await createPublished(ownerRequest, 'Fictional CSV responses', [
+    { id: 'label', title: 'Example', type: 'short', required: true },
+    { id: 'note', title: '＝Fictional notes', type: 'short', required: true },
+  ]);
+  const fixtures = [
+    ['Line feed', '\nFictional note', "'\nFictional note"],
+    ['Tab', '\tFictional note', "'\tFictional note"],
+    ['Carriage return', '\rFictional note', "'\rFictional note"],
+    ['Full-width equals', '＝ Fictional note', "'＝ Fictional note"],
+    ['Full-width plus', '＋ Fictional note', "'＋ Fictional note"],
+    ['Full-width minus', '－ Fictional note', "'－ Fictional note"],
+    ['Full-width at sign', '＠ Fictional note', "'＠ Fictional note"],
+    ['Leading whitespace', ' \t＠ Fictional note', "' \t＠ Fictional note"],
+    ['Ordinary text', 'Café, "sample"', 'Café, ""sample""'],
+    ['Signed decimal', '-12.5', '-12.5'],
+    ['Signed exponent', '+2e-3', '+2e-3'],
+  ];
+  try {
+    for (const [label, note] of fixtures) {
+      const result = await anonymous.request.post(`${origin}/api/public/forms/${form.id}/submit`, {
+        data: { answers: { label, note } },
+      });
+      assert.equal(result.status(), 200, label);
+    }
+    await page.goto(`${origin}/responses/${form.id}`);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), page.getByRole('button', { name: 'Export CSV' }).click(),
+    ]);
+    const [header, ...rows] = (await readFile(await download.path(), 'utf8')).split('\r\n');
+    assert.equal(header, `\uFEFF"Submitted","Example","'＝Fictional notes"`);
+    assert.equal(rows.length, fixtures.length);
+    for (const [label, , expected] of fixtures) {
+      assert.ok(rows.some(row => row.endsWith(`,"${label}","${expected}"`)), label);
+    }
+  } finally {
+    await ownerRequest('delete', `/api/forms/${form.id}`);
+  }
+  console.log('Response CSV verified: public answers and headers use the text safeguard while preserving ordinary values and quoting.');
+}
+
 export async function verifyResponseFilters({ db, ownerRequest, anonymous, origin, page }) {
   const questions = [
     { id: 'message', title: 'Message', type: 'short', required: true },

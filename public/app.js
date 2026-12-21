@@ -1441,10 +1441,13 @@ function mountResponseAlerts(endpoint, initial) {
 }
 
 function downloadCsv(form,questions,responses,showCampaign) {
-  const safeCell=value=>{
-    const text=String(value??'');
-    const plainNumber=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text);
-    return (/^[=+@\t\r-]/.test(text)&&!plainNumber)?`'${text}`:text;
+  const safeCell = value => {
+    const text = String(value ?? '');
+    const plainNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text);
+    // Normalize for detection while preserving the original cell contents.
+    const prefix = text.normalize('NFKC').replace(/^[\s\p{Cc}\p{Cf}]+/u, '');
+    const needsTextPrefix = /^\p{Cc}/u.test(text) || /^[=+@-]/.test(prefix);
+    return needsTextPrefix && !plainNumber ? `'${text}` : text;
   };
   const quote=value=>`"${safeCell(value).replace(/"/g,'""')}"`;
   const fields = showCampaign ? campaignFields : [];
