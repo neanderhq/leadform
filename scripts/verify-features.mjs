@@ -7,6 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
 import { applyResponseFilters, openEmailAlerts, openEmbedDialog } from './browser-journeys.mjs';
 
+export const fixtureClientIpHeader = 'x-leadform-fixture-client-ip';
+
 async function capture(page, name) {
   const directory = process.env.LEADFORM_TEST_CAPTURE_DIR;
   if (directory) await page.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' });
@@ -783,8 +785,9 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     id: 'note' + index, type: 'short', title: 'Note ' + index, required: false,
   }));
   const forms = [];
+  const sharedAndSourceScopes = "scope IN ('workspace','alerts') OR scope LIKE 'source:%'";
   const { rows: previousBudgets } = await db.query(
-    "SELECT scope, window_hour, used FROM leadform_submission_budgets WHERE scope IN ('workspace','alerts')",
+    `SELECT scope, window_hour, used FROM leadform_submission_budgets WHERE ${sharedAndSourceScopes}`,
   );
   const setBudget = (scope, used, formId = null, hoursAgo = 0) => db.query(`
     INSERT INTO leadform_submission_budgets (scope, form_id, window_hour, used)
@@ -796,9 +799,11 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     url: `${origin}/api/public/forms/${form.id}/submit`,
     data: { answers, version: form.published_version, submissionId: randomUUID() },
   });
-  const post = ({ url, data }) => anonymous.request.post(url, {
-    data, headers: { 'x-forwarded-for': '192.0.2.' + client++ },
-  });
+  const post = ({ url, data, source }) => {
+    const headers = { 'x-forwarded-for': '192.0.2.' + client++ };
+    if (source !== undefined) headers[fixtureClientIpHeader] = source;
+    return anonymous.request.post(url, { data, headers });
+  };
   const stored = async () => (await db.query(`
     SELECT r.answers, a.response_id IS NOT NULL AS alerted
     FROM responses r LEFT JOIN response_alerts a ON a.response_id=r.id
@@ -856,15 +861,75 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     await assertStored();
     assert.equal(provider.requests.length, sentBefore + 1);
     assert.equal(provider.responses.length, 0);
+
+    await setBudget('workspace', 3);
+    await setBudget('form:' + first.id, 2, first.id);
+    await setBudget('form:' + second.id, 2, second.id);
+    const source = '2001:db8:12:3400::1';
+    const sourceRequest = { ...request(first), source };
+    assert.equal((await post(sourceRequest)).status(), 200);
+    const { rows: sourceBudgets } = await db.query(
+      "SELECT scope, used FROM leadform_submission_budgets WHERE scope LIKE 'source:%'",
+    );
+    assert.equal(sourceBudgets.length, 1);
+    assert.equal(sourceBudgets[0].used, 1);
+    const sourceScope = sourceBudgets[0].scope;
+    // Start near the boundary with both forms and the workspace well below their caps.
+    await setBudget(sourceScope, 24);
+    const sameSource = [
+      { ...request(first), source },
+      { ...request(second), source: '2001:db8:12:3400::2' },
+    ];
+    const boundary = await Promise.all(sameSource.map(post));
+    assert.deepEqual(boundary.map(reply => reply.status()).sort(), [200, 429],
+      'Concurrent requests from one source across forms share the hourly limit');
+    const retryAfterSource = Number(boundary.find(reply => reply.status() === 429).headers()['retry-after']);
+    assert.ok(retryAfterSource >= 1 && retryAfterSource <= 3600);
+    const budgetSnapshot = async () => (await db.query(
+      'SELECT scope, used FROM leadform_submission_budgets ORDER BY scope',
+    )).rows;
+    const snapshot = await budgetSnapshot();
+    assert.equal(snapshot.find(row => row.scope === sourceScope).used, 25);
+    assert.equal(snapshot.find(row => row.scope === 'workspace').used, 5);
+    const formUsage = forms.map(form => snapshot.find(row => row.scope === 'form:' + form.id).used);
+    assert.deepEqual(formUsage, boundary[0].ok() ? [4, 2] : [3, 3],
+      'Only accepted responses charge form quota');
+    const savedAtBoundary = await stored();
+    assert.equal(savedAtBoundary.length, accepted.length + 2);
+    assert.equal((await post(sourceRequest)).status(), 200, 'A source at its limit can replay a saved response');
+    assert.deepEqual(await budgetSnapshot(), snapshot);
+    assert.deepEqual(await stored(), savedAtBoundary);
+    assert.equal(provider.requests.length, sentBefore + 1);
+
+    const denied = sameSource[boundary.findIndex(reply => reply.status() === 429)];
+    assert.equal((await post({ ...denied, source: '192.0.2.100' })).status(), 200,
+      'The shared form still has capacity for an independent source');
+    const sourceRows = rows => rows.filter(row => row.scope.startsWith('source:'));
+    const knownSources = sourceRows(await budgetSnapshot());
+    assert.equal(knownSources.length, 2);
+    for (const missingOrInvalid of [undefined, 'not-an-ip']) {
+      assert.equal((await post({ ...request(first), source: missingOrInvalid })).status(), 200,
+        'Requests without a valid trusted identity still use the aggregate limits');
+    }
+    const afterFallback = await budgetSnapshot();
+    assert.deepEqual(sourceRows(afterFallback), knownSources);
+    assert.equal(afterFallback.find(row => row.scope === 'workspace').used, 8);
+    await setBudget(sourceScope, 25, null, 1);
+    const independentScope = knownSources.find(row => row.scope !== sourceScope).scope;
+    await setBudget(independentScope, 1, null, 1);
+    await setBudget('workspace', 8, null, 1);
+    assert.equal((await post({ ...request(first), source })).status(), 200, 'The next hour restores source capacity');
+    assert.deepEqual(sourceRows(await budgetSnapshot()), [{ scope: sourceScope, used: 1 }],
+      'The next hour drops expired source counters');
   } finally {
     for (const form of forms) await ownerRequest('delete', `/api/forms/${form.id}`);
-    await db.query("DELETE FROM leadform_submission_budgets WHERE scope IN ('workspace','alerts')");
+    await db.query(`DELETE FROM leadform_submission_budgets WHERE ${sharedAndSourceScopes}`);
     for (const budget of previousBudgets) {
       await db.query('INSERT INTO leadform_submission_budgets (scope,window_hour,used) VALUES ($1,$2,$3)',
         [budget.scope, budget.window_hour, budget.used]);
     }
   }
-  console.log('Shared submission budgets verified: UTF-8 and stored JSON limits, concurrent form and workspace admission, alert suppression, and side-effect-free replay.');
+  console.log('Submission budgets verified: source isolation and hourly reset, shared form and workspace limits, UTF-8 and stored JSON limits, alert suppression, and side-effect-free replay.');
 }
 
 export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, origin, provider, restart, ownerPassword }) {

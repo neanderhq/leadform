@@ -67,8 +67,11 @@ resumes. Previous delivery receipts do not authorize a recipient. Accepted
 legacy history is preserved and outstanding legacy jobs are closed.
 
 Public forms accept up to 100 new responses per form and 300 per workspace
-in each UTC clock hour. Answers are limited to 16 KiB each and 64 KiB for
-the stored JSON response. Replaying a saved submission uses no additional budget.
+in each UTC clock hour. When Neander supplies a trusted client IP, each source
+can submit up to 25 new responses across the workspace per hour. Requests without
+a trusted address use the shared limits. Answers are limited to 16 KiB each and
+64 KiB for the stored JSON response. Replaying a saved submission uses no
+additional budget.
 
 Up to 20 new email alerts per workspace can be queued in each UTC clock hour.
 Each alert contains a private Results link with no answer data. Leadform still

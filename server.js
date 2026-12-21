@@ -1,7 +1,8 @@
 import express from 'express';
 import session from 'express-session';
 import connectPgSimple from 'connect-pg-simple';
-import { rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { isIP } from 'node:net';
 import { calculateEstimate, campaignValue, defaultFollowUpQueue, maxFollowUpRules, maxQueueNameLength, readCampaign, routingChoices, validEmail, validateEstimateRule } from './public/validation.js';
 import { Pool } from 'pg';
 import path from 'node:path';
@@ -650,12 +651,23 @@ const validate = (question, answer) => {
 };
 const maxAnswerBytes = 16 * 1024;
 const maxResponseBytes = 64 * 1024;
+const sourceHourlyLimit = 25;
 const formHourlyLimit = 100;
 const workspaceHourlyLimit = 300;
 const alertHourlyLimit = 20;
 const formChanged = { status: 409, error: 'This form changed while you were answering. Reload to use the current version.' };
+const trustedClientIpHeader = process.env.TRUSTED_CLIENT_IP_HEADER;
 
-async function savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer, campaign }) {
+function submissionSourceScope(req) {
+  // Neander supplies the binding only when every ingress route sets the header.
+  const address = trustedClientIpHeader ? req.get(trustedClientIpHeader) : undefined;
+  if (!address || !isIP(address)) return null;
+  const key = crypto.createHmac('sha256', sessionSecret)
+    .update('leadform-submission-source:' + ipKeyGenerator(address)).digest('hex');
+  return 'source:' + key;
+}
+
+async function savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer, campaign, sourceScope }) {
   const answers = JSON.stringify(cleaned);
   return inTransaction(async client => {
     // Keep the publication stable and serialize replays for this form.
@@ -692,13 +704,16 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
     const seconds = Number(epoch_seconds);
     const windowHour = Math.floor(seconds / 3600);
     const formScope = 'form:' + form.id;
-    const scopes = ['workspace', formScope, 'alerts'];
+    const responseScopes = ['workspace', formScope];
+    if (sourceScope) responseScopes.push(sourceScope);
     const { rows: budgets } = await client.query(
       'SELECT scope, used FROM leadform_submission_budgets WHERE scope=ANY($1::text[]) AND window_hour=$2',
-      [scopes, windowHour],
+      [[...responseScopes, 'alerts'], windowHour],
     );
     const used = new Map(budgets.map(({ scope, used }) => [scope, used]));
-    if ((used.get(formScope) ?? 0) >= formHourlyLimit || (used.get('workspace') ?? 0) >= workspaceHourlyLimit) {
+    if ((used.get(sourceScope) ?? 0) >= sourceHourlyLimit
+      || (used.get(formScope) ?? 0) >= formHourlyLimit
+      || (used.get('workspace') ?? 0) >= workspaceHourlyLimit) {
       return { status: 429, error: 'The submission limit has been reached. Try again later.', retryAfter: 3600 - seconds % 3600 };
     }
 
@@ -728,13 +743,20 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
       queue, campaign, estimate ?? null]);
     if (!saved.id) return (await findReplay()) ?? formChanged;
 
-    const charged = saved.queued ? scopes : ['workspace', formScope];
+    if (!used.has('workspace')) {
+      // The first accepted response of the hour retires expired source counters.
+      await client.query(
+        "DELETE FROM leadform_submission_budgets WHERE scope LIKE 'source:%' AND window_hour < $1",
+        [windowHour],
+      );
+    }
+    if (saved.queued) responseScopes.push('alerts');
     await client.query(`
       INSERT INTO leadform_submission_budgets AS budget (scope, form_id, window_hour, used)
       SELECT scope, CASE WHEN scope=$2 THEN $3::text END, $4, 1 FROM unnest($1::text[]) AS scopes(scope)
       ON CONFLICT (scope) DO UPDATE SET window_hour=EXCLUDED.window_hour,
         used=CASE WHEN budget.window_hour=EXCLUDED.window_hour THEN budget.used+1 ELSE 1 END
-    `, [charged, formScope, form.id, windowHour]);
+    `, [responseScopes, formScope, form.id, windowHour]);
     return { status: 200, queued: saved.queued, estimate };
   });
 }
@@ -780,7 +802,9 @@ app.post('/api/public/forms/:id/submit', asyncRoute(async (req, res) => {
     : crypto.randomUUID();
   const tags = readCampaign(form.capture_campaign === true ? req.body?.campaign : null);
   const campaign = Object.keys(tags).length ? tags : null;
-  const { status, error, questionId, retryAfter, queued, estimate } = await savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer, campaign });
+  const { status, error, questionId, retryAfter, queued, estimate } = await savePublicResponse({
+    form, token, responseId, cleaned, oversizedAnswer, campaign, sourceScope: submissionSourceScope(req),
+  });
   if (error) {
     if (retryAfter !== undefined) res.set('Retry-After', String(retryAfter));
     return res.status(status).json({ error, questionId });

@@ -36,6 +36,12 @@ x-neander:
       provider: Neander
       binding: public_origin
     - service: app
+      name: TRUSTED_CLIENT_IP_HEADER
+      required: false
+      source: provisioned
+      provider: Neander
+      binding: client_ip_header
+    - service: app
       name: OWNER_PASSWORD
       required: false
       source: generated
