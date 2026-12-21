@@ -662,7 +662,8 @@ function submissionSourceScope(req) {
   // Neander supplies the binding only when every ingress route sets the header.
   const address = trustedClientIpHeader ? req.get(trustedClientIpHeader) : undefined;
   if (!address || !isIP(address)) return null;
-  const key = crypto.createHmac('sha256', sessionSecret).update(ipKeyGenerator(address)).digest('hex');
+  const key = crypto.createHmac('sha256', sessionSecret)
+    .update('leadform-submission-source:' + ipKeyGenerator(address)).digest('hex');
   return 'source:' + key;
 }
 

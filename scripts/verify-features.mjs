@@ -850,8 +850,9 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     const snapshot = await budgetSnapshot();
     assert.equal(snapshot.find(row => row.scope === sourceScope).used, 25);
     assert.equal(snapshot.find(row => row.scope === 'workspace').used, 5);
-    assert.equal(snapshot.filter(row => row.scope.startsWith('form:') && forms.some(form => row.scope === 'form:' + form.id))
-      .reduce((sum, row) => sum + row.used, 0), 6);
+    const formUsage = forms.map(form => snapshot.find(row => row.scope === 'form:' + form.id).used);
+    assert.deepEqual(formUsage, boundary[0].ok() ? [4, 2] : [3, 3],
+      'Only accepted responses charge form quota');
     const savedAtBoundary = await stored();
     assert.equal(savedAtBoundary.length, accepted.length + 2);
     assert.equal((await post(sourceRequest)).status(), 200, 'A source at its limit can replay a saved response');
@@ -862,17 +863,23 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     const denied = sameSource[boundary.findIndex(reply => reply.status() === 429)];
     assert.equal((await post({ ...denied, source: '192.0.2.100' })).status(), 200,
       'The shared form still has capacity for an independent source');
+    const sourceRows = rows => rows.filter(row => row.scope.startsWith('source:'));
+    const knownSources = sourceRows(await budgetSnapshot());
+    assert.equal(knownSources.length, 2);
     for (const missingOrInvalid of [undefined, 'not-an-ip']) {
       assert.equal((await post({ ...request(first), source: missingOrInvalid })).status(), 200,
         'Requests without a valid trusted identity still use the aggregate limits');
     }
     const afterFallback = await budgetSnapshot();
-    assert.equal(afterFallback.filter(row => row.scope.startsWith('source:')).length, 2);
+    assert.deepEqual(sourceRows(afterFallback), knownSources);
     assert.equal(afterFallback.find(row => row.scope === 'workspace').used, 8);
     await setBudget(sourceScope, 25, null, 1);
+    const independentScope = knownSources.find(row => row.scope !== sourceScope).scope;
+    await setBudget(independentScope, 1, null, 1);
     await setBudget('workspace', 8, null, 1);
     assert.equal((await post({ ...request(first), source })).status(), 200, 'The next hour restores source capacity');
-    assert.equal((await budgetSnapshot()).find(row => row.scope === sourceScope).used, 1);
+    assert.deepEqual(sourceRows(await budgetSnapshot()), [{ scope: sourceScope, used: 1 }],
+      'The next hour drops expired source counters');
   } finally {
     for (const form of forms) await ownerRequest('delete', `/api/forms/${form.id}`);
     await db.query(`DELETE FROM leadform_submission_budgets WHERE ${sharedAndSourceScopes}`);
