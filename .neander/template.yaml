@@ -1,7 +1,7 @@
 contract_version: 1
 minimum_neander_release: "2026.12.1796554755"
 id: leadform
-title: Lead Capture Forms
+title: Neander Lead Capture Forms
 description: >-
   Build branded forms with conditional questions and publish them as a link or an inline website embed.
   Find responses by answer text or submission date, export the matching rows to CSV, and opt in to private email alerts when delivery is configured.

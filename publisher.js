@@ -35,13 +35,13 @@ function unavailable() {
 
 async function previewOwnerEmail() {
   const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
-  if (!helper) throw new AppError("Publish in Neander before setting up Leadform.", 503);
+  if (!helper) throw new AppError("Publish in Neander before setting up Neander Lead Capture Forms.", 503);
   let email;
   try {
     const { requestPreviewOwner } = requireRuntime(helper);
     email = await requestPreviewOwner();
   } catch { throw unavailable(); }
-  if (email === null) throw new AppError("Only the project owner can set up Lead Capture Forms in Preview.", 403);
+  if (email === null) throw new AppError("Only the project owner can set up Neander Lead Capture Forms in Preview.", 403);
   if (typeof email !== "string" || !email.trim()) throw unavailable();
   return email;
 }
