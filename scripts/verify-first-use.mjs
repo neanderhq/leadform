@@ -28,7 +28,7 @@ export async function verifyFirstUse({ browser, origin, ownerEmail, ownerPasswor
 
   try {
     await page.goto(origin);
-    await expect(page.getByRole('heading', { name: 'Set up Leadform' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Set up Neander Lead Capture Forms' })).toBeVisible();
     await snap(page, 'first-use-desktop-entry');
     assert.equal((await external.request.get(origin + '/api/workspace')).status(), 401);
     assert.equal((await external.request.put(origin + '/api/workspace', { data: { name: 'Outside actor' } })).status(), 401);

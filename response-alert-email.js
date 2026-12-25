@@ -1,4 +1,4 @@
-const subject = 'New Leadform response';
+const subject = 'New Neander Lead Capture Forms response';
 const heading = 'New form response';
 const message = 'A form received a new response. Sign in to view it:';
 const footer = 'You received this email because alerts are enabled for this form.';
@@ -22,7 +22,7 @@ function alertLayout(actionUrl) {
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:544px;border:1px solid #e5e5e0;border-radius:14px;background:#ffffff;text-align:left;">
           <tr>
             <td style="padding:28px 24px 24px;">
-              <p style="margin:0 0 24px;color:#202124;font-size:21px;line-height:28px;font-weight:bold;">Leadform</p>
+              <p style="margin:0 0 24px;color:#202124;font-size:21px;line-height:28px;font-weight:bold;">Neander Lead Capture Forms</p>
               <h1 style="margin:0 0 12px;color:#202124;font-size:27px;line-height:34px;">${heading}</h1>
               <p style="margin:0 0 22px;color:#474751;font-size:16px;line-height:25px;">${message}</p>
               <a href="${href}" style="display:inline-block;padding:12px 18px;border-radius:8px;background:#4355c5;color:#ffffff;font-size:16px;font-weight:bold;line-height:22px;text-decoration:underline;">View responses</a>

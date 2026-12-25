@@ -1028,7 +1028,7 @@ export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, 
     assert.equal(first.ConfigurationSetName, provider.config.AWS_SES_CONFIGURATION_SET);
     const action = origin + '/responses/' + form.id;
     const { Subject, Body } = first.Content.Simple;
-    assert.equal(Subject.Data, 'New Leadform response');
+    assert.equal(Subject.Data, 'New Neander Lead Capture Forms response');
     assert.ok(Body.Text.Data.includes(action));
     assert.ok(Body.Html.Data.includes('href="' + action + '"'));
     for (const copy of ['A form received a new response. Sign in to view it:', 'You received this email because alerts are enabled for this form.']) {

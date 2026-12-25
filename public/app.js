@@ -80,11 +80,11 @@ function setWorkspaceInitial(name) {
 }
 function formatDate(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(new Date(value)); }
 function formatDateTime(value) { return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone:'UTC'}).format(new Date(value)); }
-function authBrand() { return '<div class="auth-brand"><img src="/product-mark.svg" alt="" width="44" height="44">Leadform</div>'; }
+function authBrand() { return '<div class="auth-brand"><img src="/product-mark.svg" alt="" width="44" height="44">Neander Lead Capture Forms</div>'; }
 function authFooter() { return '<p class="auth-footer">Build forms. Collect responses. Export anytime.</p>'; }
 function header(active='/') {
   const current = href => active === href ? ' active" aria-current="page' : '';
-  return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/product-mark.svg" alt="" width="28" height="28">Leadform</a><nav class="top-actions" aria-label="Main"><a class="button ghost${current('/')}" href="/" data-nav="/">${icon('forms')}Your forms</a><div class="popover-wrap"><button class="avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu" data-popover-toggle><span class="avatar" data-avatar>${avatarContent()}</span>${icon('chevronDown')}</button><div class="popover menu" role="menu" aria-label="Account" data-popover-panel hidden><a class="menu-item${current('/workspace')}" role="menuitem" href="/workspace" data-nav="/workspace">${icon('settings')}Workspace settings</a><div class="menu-separator" role="separator"></div><button class="menu-item" role="menuitem" type="button" data-logout>${icon('logOut')}Sign out</button></div></div></nav></header>`;
+  return `<header class="topbar"><a class="wordmark" href="/" data-nav="/"><img class="wordmark-logo" src="/product-mark.svg" alt="" width="28" height="28">Neander Lead Capture Forms</a><nav class="top-actions" aria-label="Main"><a class="button ghost${current('/')}" href="/" data-nav="/">${icon('forms')}Your forms</a><div class="popover-wrap"><button class="avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu" data-popover-toggle><span class="avatar" data-avatar>${avatarContent()}</span>${icon('chevronDown')}</button><div class="popover menu" role="menu" aria-label="Account" data-popover-panel hidden><a class="menu-item${current('/workspace')}" role="menuitem" href="/workspace" data-nav="/workspace">${icon('settings')}Workspace settings</a><div class="menu-separator" role="separator"></div><button class="menu-item" role="menuitem" type="button" data-logout>${icon('logOut')}Sign out</button></div></div></nav></header>`;
 }
 function showToast(message) { const node=document.createElement('div');node.className='toast';node.textContent=message;document.body.append(node);setTimeout(()=>node.remove(),2100); }
 
@@ -129,7 +129,7 @@ async function loginView(state) {
   });
 }
 function publisherSetupView(code) {
-  const title = code ? 'Create your owner account' : 'Set up Leadform';
+  const title = code ? 'Create your owner account' : 'Set up Neander Lead Capture Forms';
   const description = code
     ? 'Enter the email address that received the link and choose a password.'
     : 'Use the email address you published with in Neander.';
@@ -797,7 +797,7 @@ function showEmbedSnippet(id, trigger) {
     <p id="embed-copy-status" role="status" class="muted" hidden></p>
   `);
   const code = dialog.querySelector('#embed-code');
-  code.value = `<iframe src="${esc(url)}" title="Leadform response form" style="display:block;width:100%;height:650px;border:0"></iframe>`;
+  code.value = `<iframe src="${esc(url)}" title="Neander Lead Capture Forms response form" style="display:block;width:100%;height:650px;border:0"></iframe>`;
   const notice = dialog.querySelector('#embed-copy-status');
   dialog.querySelector('#copy-embed-code').onclick = async () => {
     try {

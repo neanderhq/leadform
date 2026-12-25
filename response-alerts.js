@@ -40,7 +40,7 @@ export function createResponseAlerts(pool, appOrigin, environment = process.env)
       const reason = error.name === 'AbortError' || error.name === 'TimeoutError'
         ? 'request timed out'
         : Number.isInteger(status) ? `HTTP ${status}` : 'no HTTP response';
-      console.warn(`Leadform SES acceptance could not be confirmed (${reason}).`);
+      console.warn(`Neander Lead Capture Forms SES acceptance could not be confirmed (${reason}).`);
       return { state: 'unconfirmed' };
     }
   }

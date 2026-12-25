@@ -264,7 +264,7 @@ try {
     accepted = status.accepted;
     assert.equal(status.queued + accepted <= expectedAlerts, true, 'Replay adds no alert');
     for (const summary of (await mailbox('/messages'))['hydra:member']) {
-      if (inspected.has(summary.id) || summary.subject !== 'New Leadform response') continue;
+      if (inspected.has(summary.id) || summary.subject !== 'New Neander Lead Capture Forms response') continue;
       const message = await mailbox(`/messages/${encodeURIComponent(summary.id)}`);
       inspected.add(summary.id);
       const content = [message.text, ...(message.html || [])].join('\n');
