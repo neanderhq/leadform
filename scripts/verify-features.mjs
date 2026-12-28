@@ -863,7 +863,7 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     id: 'note' + index, type: 'short', title: 'Note ' + index, required: false,
   }));
   const forms = [];
-  const sharedAndSourceScopes = "scope IN ('workspace','alerts') OR scope LIKE 'source:%'";
+  const sharedAndSourceScopes = "scope IN ('workspace','alerts') OR scope LIKE 'source:%' OR scope LIKE 'alert-source:%'";
   const { rows: previousBudgets } = await db.query(
     `SELECT scope, window_hour, used FROM leadform_submission_budgets WHERE ${sharedAndSourceScopes}`,
   );
@@ -992,6 +992,8 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     const afterFallback = await budgetSnapshot();
     assert.deepEqual(sourceRows(afterFallback), knownSources);
     assert.equal(afterFallback.find(row => row.scope === 'workspace').used, 8);
+    const sourceAlertScope = 'alert-' + sourceScope;
+    await setBudget(sourceAlertScope, 5, null, 1);
     await setBudget(sourceScope, 25, null, 1);
     const independentScope = knownSources.find(row => row.scope !== sourceScope).scope;
     await setBudget(independentScope, 1, null, 1);
@@ -999,6 +1001,45 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
     assert.equal((await post({ ...request(first), source })).status(), 200, 'The next hour restores source capacity');
     assert.deepEqual(sourceRows(await budgetSnapshot()), [{ scope: sourceScope, used: 1 }],
       'The next hour drops expired source counters');
+    assert.ok(!(await budgetSnapshot()).some(row => row.scope === sourceAlertScope),
+      'The next hour also drops expired source alert counters');
+
+    // Seed near both alert limits and exercise only the boundary submissions.
+    await setBudget(sourceAlertScope, 4);
+    await setBudget('alerts', 18);
+    provider.responses.push(
+      { status: 200, body: { MessageId: 'controlled-source-alert' } },
+      { status: 200, body: { MessageId: 'controlled-independent-alert' } },
+    );
+    const sourceAlertRequests = [first, second].map(form => ({ ...request(form), source }));
+    assert.deepEqual((await Promise.all(sourceAlertRequests.map(post))).map(reply => reply.status()), [200, 200]);
+    const findStored = (rows, input) => rows.find(row => row.answers === JSON.stringify(input.data.answers));
+    const sourceAlertRows = await stored();
+    assert.deepEqual(sourceAlertRequests.map(input => findStored(sourceAlertRows, input)?.alerted).sort(), [false, true],
+      'One source can use its last alert slot across both forms and both responses are saved');
+    const sourceAlertBoundary = await budgetSnapshot();
+    assert.equal(sourceAlertBoundary.find(row => row.scope === sourceAlertScope).used, 5);
+    assert.equal(sourceAlertBoundary.find(row => row.scope === 'alerts').used, 19);
+    const alertedRequest = sourceAlertRequests.find(input => findStored(sourceAlertRows, input).alerted);
+    assert.equal((await post(alertedRequest)).status(), 200);
+    assert.deepEqual(await budgetSnapshot(), sourceAlertBoundary, 'Replay charges neither alert counter');
+    assert.deepEqual(await stored(), sourceAlertRows);
+
+    const independentAlert = { ...request(second), source: '192.0.2.100' };
+    assert.equal((await post(independentAlert)).status(), 200);
+    assert.equal(findStored(await stored(), independentAlert)?.alerted, true,
+      'Another source on the second form can still use the remaining workspace alert slot');
+    const workspaceAlertBoundary = await budgetSnapshot();
+    assert.equal(workspaceAlertBoundary.find(row => row.scope === 'alert-' + independentScope).used, 1);
+    assert.equal(workspaceAlertBoundary.find(row => row.scope === 'alerts').used, 20);
+    const cappedAlert = { ...request(first), source: independentAlert.source };
+    assert.equal((await post(cappedAlert)).status(), 200);
+    assert.equal(findStored(await stored(), cappedAlert)?.alerted, false,
+      'The workspace alert cap still applies when a source has alert capacity');
+    assert.deepEqual((await budgetSnapshot()).filter(row => row.scope.startsWith('alert')),
+      workspaceAlertBoundary.filter(row => row.scope.startsWith('alert')));
+    await expect.poll(() => provider.requests.length).toBe(sentBefore + 3);
+    assert.equal(provider.responses.length, 0);
 
     const contentionForm = await createPublished(ownerRequest, 'Copper Finch contention fixture', questions);
     forms.push(contentionForm);
@@ -1011,7 +1052,7 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
         [budget.scope, budget.window_hour, budget.used]);
     }
   }
-  console.log('Submission budgets verified: source isolation and hourly reset, shared form and workspace limits, UTF-8 and stored JSON limits, alert suppression, and side-effect-free replay.');
+  console.log('Submission budgets verified: source isolation and hourly reset, shared form and workspace limits, UTF-8 and stored JSON limits, per-source and workspace alert caps, and side-effect-free replay.');
 }
 
 export async function verifyResponseAlerts({ page, ownerRequest, anonymous, db, origin, provider, restart, ownerPassword }) {
