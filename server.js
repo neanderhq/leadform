@@ -24,7 +24,7 @@ const loopback = appUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1
 const embedAncestors = loopback
   ? 'https: http://localhost:* http://127.0.0.1:*'
   : 'https:';
-const pgPool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pgPool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
 const postgresSql = sql => {
   let parameterIndex = 0;
   return sql.replace(/\?/g, () => `$${++parameterIndex}`);
@@ -655,6 +655,10 @@ const sourceHourlyLimit = 25;
 const formHourlyLimit = 100;
 const workspaceHourlyLimit = 300;
 const alertHourlyLimit = 20;
+// Leave connections in the shared pool for reads, sessions and background work.
+const maxPublicSubmissionTransactions = 4;
+let activePublicSubmissionTransactions = 0;
+const submissionBusy = { status: 503, error: 'Submissions are busy. Try again in a moment.', retryAfter: 2 };
 const formChanged = { status: 409, error: 'This form changed while you were answering. Reload to use the current version.' };
 const trustedClientIpHeader = process.env.TRUSTED_CLIENT_IP_HEADER;
 
@@ -667,9 +671,25 @@ function submissionSourceScope(req) {
   return 'source:' + key;
 }
 
+async function inPublicSubmissionTransaction(work) {
+  if (activePublicSubmissionTransactions >= maxPublicSubmissionTransactions) return submissionBusy;
+  activePublicSubmissionTransactions++;
+  try {
+    return await inTransaction(async client => {
+      await client.query("SET LOCAL lock_timeout = '2s'");
+      return work(client);
+    });
+  } catch (error) {
+    if (error.code === '55P03') return submissionBusy;
+    throw error;
+  } finally {
+    activePublicSubmissionTransactions--;
+  }
+}
+
 async function savePublicResponse({ form, token, responseId, cleaned, oversizedAnswer, campaign, sourceScope }) {
   const answers = JSON.stringify(cleaned);
-  return inTransaction(async client => {
+  return inPublicSubmissionTransaction(async client => {
     // Keep the publication stable and serialize replays for this form.
     const { rows: [current] } = await client.query(
       "SELECT published_snapshot->>'version' AS version FROM forms WHERE id=$1 FOR NO KEY UPDATE", [form.id],
