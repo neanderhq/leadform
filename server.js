@@ -655,6 +655,7 @@ const sourceHourlyLimit = 25;
 const formHourlyLimit = 100;
 const workspaceHourlyLimit = 300;
 const alertHourlyLimit = 20;
+const sourceAlertHourlyLimit = 5;
 const formChanged = { status: 409, error: 'This form changed while you were answering. Reload to use the current version.' };
 const trustedClientIpHeader = process.env.TRUSTED_CLIENT_IP_HEADER;
 
@@ -706,9 +707,11 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
     const formScope = 'form:' + form.id;
     const responseScopes = ['workspace', formScope];
     if (sourceScope) responseScopes.push(sourceScope);
+    const sourceAlertScope = sourceScope ? 'alert-' + sourceScope : null;
+    const alertScopes = sourceAlertScope ? ['alerts', sourceAlertScope] : ['alerts'];
     const { rows: budgets } = await client.query(
       'SELECT scope, used FROM leadform_submission_budgets WHERE scope=ANY($1::text[]) AND window_hour=$2',
-      [[...responseScopes, 'alerts'], windowHour],
+      [[...responseScopes, ...alertScopes], windowHour],
     );
     const used = new Map(budgets.map(({ scope, used }) => [scope, used]));
     if ((used.get(sourceScope) ?? 0) >= sourceHourlyLimit
@@ -720,6 +723,8 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
     const routing = form.follow_up_routing ?? defaultRouting;
     const queue = routing.rules.find(rule => Object.hasOwn(cleaned, rule.questionId)
       && cleaned[rule.questionId] === rule.choice)?.queue ?? routing.defaultQueue;
+    const canQueueAlert = (used.get('alerts') ?? 0) < alertHourlyLimit
+      && (used.get(sourceAlertScope) ?? 0) < sourceAlertHourlyLimit;
     const { rows: [saved] } = await client.query(`
       WITH saved AS (
         INSERT INTO responses (id,form_id,answers,submitted_at,follow_up_queue,campaign_attribution,estimate)
@@ -739,18 +744,19 @@ async function savePublicResponse({ form, token, responseId, cleaned, oversizedA
       )
       SELECT (SELECT id FROM saved) AS id, (SELECT response_id FROM queued) AS queued
     `, [responseId, form.id, answers, now(),
-      alerts.binding && (used.get('alerts') ?? 0) < alertHourlyLimit ? JSON.stringify(alerts.binding) : null,
+      alerts.binding && canQueueAlert ? JSON.stringify(alerts.binding) : null,
       queue, campaign, estimate ?? null]);
     if (!saved.id) return (await findReplay()) ?? formChanged;
 
     if (!used.has('workspace')) {
       // The first accepted response of the hour retires expired source counters.
       await client.query(
-        "DELETE FROM leadform_submission_budgets WHERE scope LIKE 'source:%' AND window_hour < $1",
+        `DELETE FROM leadform_submission_budgets
+         WHERE (scope LIKE 'source:%' OR scope LIKE 'alert-source:%') AND window_hour < $1`,
         [windowHour],
       );
     }
-    if (saved.queued) responseScopes.push('alerts');
+    if (saved.queued) responseScopes.push(...alertScopes);
     await client.query(`
       INSERT INTO leadform_submission_budgets AS budget (scope, form_id, window_hour, used)
       SELECT scope, CASE WHEN scope=$2 THEN $3::text END, $4, 1 FROM unnest($1::text[]) AS scopes(scope)

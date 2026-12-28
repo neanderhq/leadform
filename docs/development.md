@@ -74,8 +74,9 @@ a trusted address use the shared limits. Answers are limited to 16 KiB each and
 additional budget.
 
 Up to 20 new email alerts per workspace can be queued in each UTC clock hour.
+Each trusted source can queue up to five of those alerts across all forms.
 Each alert contains a private Results link with no answer data. Leadform still
-saves admissible responses when the alert cap is reached.
+saves admissible responses when either alert cap is reached.
 The server resumes queued work while the process is active. Definite throttles
 are retried up to five times in 23 hours. A provider request with an uncertain
 result is reported as unconfirmed and is not automatically retried, including
