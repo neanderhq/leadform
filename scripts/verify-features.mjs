@@ -823,7 +823,7 @@ async function verifySubmissionContention({ db, origin, ownerRequest, form, othe
     }, { timeout: 1_500, intervals: [25, 50, 100] }).toBe(capacity);
 
     const excess = await submit();
-    assert.ok(completed < capacity, 'Excess work returns while an admitted transaction still waits on the lock');
+    assert.equal(completed, 0, 'Excess work returns before any admitted transaction times out');
     await retryable(excess);
 
     const [results, session] = await Promise.all([
