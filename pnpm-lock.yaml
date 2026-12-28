@@ -37,8 +37,8 @@ importers:
         specifier: ^1.18.1
         version: 1.19.0
       firebase-admin:
-        specifier: 14.5.1
-        version: 14.5.1
+        specifier: 14.7.0
+        version: 14.7.0
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -475,8 +475,8 @@ packages:
     resolution: {integrity: sha512-S8KoZgRZN+a5rNwqTxlZZePjT/4cnm0ROV70LedRHZ0p8u9fRID0hJUZQpkKLzro8LfmC8sx23bY6tVNxv8pQA==}
     engines: {node: '>= 18.0.0'}
 
-  firebase-admin@14.5.1:
-    resolution: {integrity: sha512-3NSWRREeFCET2tyiOd0ENvRFdagi9voBRGCiNbGSIRbwuMJh2Eh/dcmItNWd82rcqd+fyW5/77/oZOZxC27/sA==}
+  firebase-admin@14.7.0:
+    resolution: {integrity: sha512-DRBwkLPCNl+mTzRH+GDnifFbFCC55qK/zI3du+ysjRjxahGPFTokHUcsCk47yxwBct4H85WdF9DaNQMqYn75LQ==}
     engines: {node: '>=22'}
 
   formdata-polyfill@4.0.10:
@@ -1582,7 +1582,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  firebase-admin@14.5.1:
+  firebase-admin@14.7.0:
     dependencies:
       '@fastify/busboy': 3.2.7
       '@firebase/database-compat': 2.1.10
