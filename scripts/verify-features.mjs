@@ -780,6 +780,84 @@ async function verifyApiBudget({ db, origin, anonymous, form, valid }) {
   assert.deepEqual(await counts(), before);
 }
 
+async function verifySubmissionContention({ db, origin, ownerRequest, form, otherForm }) {
+  const data = { answers: { note0: 'Fictional response after contention' }, version: form.published_version, submissionId: randomUUID() };
+  const submit = (submission = data) => fetch(`${origin}/api/public/forms/${form.id}/submit`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(submission),
+    signal: AbortSignal.timeout(6_000),
+  });
+  const retryable = async reply => {
+    assert.equal(reply.status, 503);
+    assert.ok(Number(reply.headers.get('retry-after')) > 0);
+    await reply.json();
+  };
+  const withLock = async (sql, params, check) => {
+    await db.query('BEGIN');
+    try {
+      await db.query(sql, params);
+      await check();
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  };
+  const state = async () => ({
+    responses: (await db.query('SELECT answers FROM responses WHERE form_id=$1', [form.id])).rows,
+    budgets: (await db.query('SELECT scope, window_hour, used FROM leadform_submission_budgets ORDER BY scope')).rows,
+  });
+  const initial = await state();
+
+  await withLock('SELECT id FROM forms WHERE id=$1 FOR NO KEY UPDATE', [form.id], async () => {
+    let completed = 0;
+    const capacity = 4;
+    const pending = Promise.allSettled(Array.from({ length: capacity }, () =>
+      submit({ ...data, submissionId: randomUUID() }).finally(() => { completed++; }),
+    ));
+    await expect.poll(async () => {
+      await db.query('SELECT pg_stat_clear_snapshot()');
+      const { rows: [row] } = await db.query(`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname=current_database() AND wait_event_type='Lock'
+          AND query LIKE 'SELECT published_snapshot%FOR NO KEY UPDATE'
+      `);
+      return row.waiting;
+    }, { timeout: 1_500, intervals: [25, 50, 100] }).toBe(capacity);
+
+    const [excess, results, session] = await Promise.all([
+      submit(),
+      ownerRequest('get', `/api/forms/${otherForm.id}/responses`, { timeout: 5_000 }),
+      fetch(`${origin}/api/session`, { signal: AbortSignal.timeout(5_000) }),
+    ]);
+    await retryable(excess);
+    assert.equal(results.status(), 200);
+    assert.ok(Array.isArray((await results.json()).responses));
+    assert.equal(session.status, 200);
+    assert.ok(session.headers.get('set-cookie'), 'Session bootstrap saves a new session');
+    assert.equal((await session.json()).owner, false);
+    assert.equal(completed, 0, 'Excess rejection, owner Results and session bootstrap complete before any admitted submission settles');
+    for (const result of await pending) {
+      if (result.status === 'rejected') throw result.reason;
+      await retryable(result.value);
+    }
+  });
+
+  await withLock("SELECT pg_advisory_xact_lock(hashtext(current_schema()::text), hashtext('leadform-public-submissions'))", [], async () => {
+    await retryable(await submit());
+  });
+  assert.deepEqual(await state(), initial, 'Contention leaves responses and budgets untouched');
+
+  const saved = await submit();
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { ok: true });
+  const accepted = await state();
+  assert.deepEqual(accepted.responses, [{ answers: JSON.stringify(data.answers) }]);
+  assert.equal(accepted.budgets.find(row => row.scope === 'form:' + form.id)?.used, 1);
+  const replay = await submit();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { ok: true });
+  assert.deepEqual(await state(), accepted, 'Replay after lock release leaves responses and budgets unchanged');
+  console.log('Submission contention verified: form lock, workspace lock, admission limit, owner Results, session bootstrap, recovery and replay.');
+}
+
 async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, provider }) {
   const questions = Array.from({ length: 4 }, (_, index) => ({
     id: 'note' + index, type: 'short', title: 'Note ' + index, required: false,
@@ -962,6 +1040,10 @@ async function verifySubmissionBudgets({ db, origin, anonymous, ownerRequest, pr
       workspaceAlertBoundary.filter(row => row.scope.startsWith('alert')));
     await expect.poll(() => provider.requests.length).toBe(sentBefore + 3);
     assert.equal(provider.responses.length, 0);
+
+    const contentionForm = await createPublished(ownerRequest, 'Copper Finch contention fixture', questions);
+    forms.push(contentionForm);
+    await verifySubmissionContention({ db, origin, ownerRequest, form: contentionForm, otherForm: second });
   } finally {
     for (const form of forms) await ownerRequest('delete', `/api/forms/${form.id}`);
     await db.query(`DELETE FROM leadform_submission_budgets WHERE ${sharedAndSourceScopes}`);
