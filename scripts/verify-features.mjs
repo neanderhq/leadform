@@ -822,18 +822,18 @@ async function verifySubmissionContention({ db, origin, ownerRequest, form, othe
       return row.waiting;
     }, { timeout: 1_500, intervals: [25, 50, 100] }).toBe(capacity);
 
-    const excess = await submit();
-    assert.equal(completed, 0, 'Excess work returns before any admitted transaction times out');
-    await retryable(excess);
-
-    const [results, session] = await Promise.all([
+    const [excess, results, session] = await Promise.all([
+      submit(),
       ownerRequest('get', `/api/forms/${otherForm.id}/responses`, { timeout: 5_000 }),
       fetch(`${origin}/api/session`, { signal: AbortSignal.timeout(5_000) }),
     ]);
-    assert.ok(results.ok(), 'Owner Results completes while the fixture holds the form lock');
+    await retryable(excess);
+    assert.equal(results.status(), 200);
+    assert.ok(Array.isArray((await results.json()).responses));
     assert.equal(session.status, 200);
-    assert.ok(session.headers.get('set-cookie'), 'A new session is saved while the fixture holds the form lock');
+    assert.ok(session.headers.get('set-cookie'), 'Session bootstrap saves a new session');
     assert.equal((await session.json()).owner, false);
+    assert.equal(completed, 0, 'Excess rejection, owner Results and session bootstrap complete before any admitted submission settles');
     for (const result of await pending) {
       if (result.status === 'rejected') throw result.reason;
       await retryable(result.value);
